@@ -482,7 +482,7 @@
           <h1 class="text-2xl font-bold tracking-tight">Chessing</h1>
           <div class="flex items-center gap-1.5">
             <span id="lobbyUserEloBadge" class="hidden text-[11px] font-mono-clock font-semibold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">800 ELO</span>
-            <span class="text-[11px] font-mono-clock px-2 py-0.5 rounded surface-sub" style="color: var(--text-secondary);">v2.3</span>
+            <span class="text-[11px] font-mono-clock px-2 py-0.5 rounded surface-sub" style="color: var(--text-secondary);">v2.4</span>
           </div>
         </div>
 
@@ -809,10 +809,10 @@
               <div class="flex items-center justify-between mb-1.5">
                 <span class="text-[11px] font-medium" style="color: var(--text-secondary);">Moves (click to inspect)</span>
                 <div class="flex items-center gap-1">
-                  <button type="button" onclick="stepMoveHistory('start')" title="Starting position" class="btn-secondary px-1.5 py-0.5 rounded text-[10px] font-mono-code">|&lt;</button>
-                  <button type="button" onclick="stepMoveHistory('prev')" title="Previous move" class="btn-secondary px-1.5 py-0.5 rounded text-[10px] font-mono-code">&lt;</button>
-                  <button type="button" onclick="stepMoveHistory('next')" title="Next move" class="btn-secondary px-1.5 py-0.5 rounded text-[10px] font-mono-code">&gt;</button>
-                  <button type="button" onclick="stepMoveHistory('live')" title="Latest position" class="btn-secondary px-1.5 py-0.5 rounded text-[10px] font-mono-code">&gt;|</button>
+                  <button type="button" onclick="stepMoveHistory('start')" title="Starting position" class="btn-secondary px-1.5 py-0.5 rounded text-[10px] font-mono-clock">|&lt;</button>
+                  <button type="button" onclick="stepMoveHistory('prev')" title="Previous move" class="btn-secondary px-1.5 py-0.5 rounded text-[10px] font-mono-clock">&lt;</button>
+                  <button type="button" onclick="stepMoveHistory('next')" title="Next move" class="btn-secondary px-1.5 py-0.5 rounded text-[10px] font-mono-clock">&gt;</button>
+                  <button type="button" onclick="stepMoveHistory('live')" title="Latest position" class="btn-secondary px-1.5 py-0.5 rounded text-[10px] font-mono-clock">&gt;|</button>
                 </div>
               </div>
               <div id="moveHistoryBox" class="h-44 lg:h-64 overflow-y-auto rounded-xl p-2 space-y-0.5 text-xs font-mono-clock surface-sub">
@@ -1502,10 +1502,304 @@
     };
 
     // =========================================================================
-    // 4B. OPTIONAL FIREBASE AUTH + PROFILE (ELO, AVATAR, NAME, MATCH HISTORY)
+    // 4B. ACCOUNT UI, ELO CALCULATION, MATCH HISTORY & AVATAR HELPERS
+    // =========================================================================
+    function getPlayerDisplayName() {
+      if (state.currentUser) {
+        return state.userProfile.displayName || state.currentUser.displayName || (state.currentUser.email ? state.currentUser.email.split('@')[0] : 'Player');
+      }
+      return 'You';
+    }
+
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+    }
+
+    function updateAccountUI() {
+      const signInBtn = document.getElementById('signInHeaderBtn');
+      const avatarBtn = document.getElementById('profileAvatarBtn');
+      const headerImg = document.getElementById('headerAvatarImg');
+      const headerInit = document.getElementById('headerAvatarInitials');
+      const lobbyElo = document.getElementById('lobbyUserEloBadge');
+
+      if (!state.currentUser) {
+        signInBtn.classList.remove('hidden');
+        avatarBtn.classList.add('hidden');
+        lobbyElo.classList.add('hidden');
+        if (!document.getElementById('viewGame').classList.contains('hidden')) {
+          updatePlayerLabels();
+        }
+        return;
+      }
+
+      signInBtn.classList.add('hidden');
+      avatarBtn.classList.remove('hidden');
+
+      const name = getPlayerDisplayName();
+      const initials = name.trim().slice(0, 2).toUpperCase() || 'U';
+      const photo = state.userProfile.photoURL || '';
+
+      if (photo) {
+        headerImg.src = photo;
+        headerImg.classList.remove('hidden');
+        headerInit.classList.add('hidden');
+      } else {
+        headerImg.classList.add('hidden');
+        headerInit.textContent = initials;
+        headerInit.classList.remove('hidden');
+      }
+
+      lobbyElo.textContent = `${state.userProfile.elo} ELO`;
+      lobbyElo.classList.remove('hidden');
+
+      // Sync Profile Modal fields if open
+      const profImg = document.getElementById('authProfileImg');
+      const profInit = document.getElementById('authProfileInitials');
+      if (photo) {
+        profImg.src = photo;
+        profImg.classList.remove('hidden');
+        profInit.classList.add('hidden');
+      } else {
+        profImg.classList.add('hidden');
+        profInit.textContent = initials;
+        profInit.classList.remove('hidden');
+      }
+
+      document.getElementById('authProfileName').textContent = name;
+      document.getElementById('authProfileEmail').textContent = state.currentUser.email || 'Signed-in account';
+      document.getElementById('authProfileElo').textContent = state.userProfile.elo;
+      document.getElementById('authProfileRecord').textContent =
+        `${state.userProfile.wins || 0}W · ${state.userProfile.losses || 0}L · ${state.userProfile.draws || 0}D`;
+
+      renderAccountMatchHistory();
+      if (!document.getElementById('viewGame').classList.contains('hidden')) {
+        updatePlayerLabels();
+      }
+    }
+
+    function openAuthModal(defaultTab = 'signin') {
+      document.getElementById('authErrorBox').classList.add('hidden');
+      const signedInBox = document.getElementById('authSignedInBox');
+      const signedOutBox = document.getElementById('authSignedOutBox');
+
+      if (state.currentUser) {
+        document.getElementById('authModalTitle').textContent = 'Your Profile';
+        document.getElementById('authModalSubtitle').textContent = 'Manage avatar, display name & match history';
+        signedInBox.classList.remove('hidden');
+        signedOutBox.classList.add('hidden');
+        document.getElementById('editDisplayNameInput').value = getPlayerDisplayName();
+        document.getElementById('editAvatarUrlInput').value = state.userProfile.photoURL || '';
+        updateAccountUI();
+        switchAccountTab(defaultTab === 'history' ? 'history' : 'settings');
+      } else {
+        document.getElementById('authModalTitle').textContent = state.authMode === 'signup' ? 'Create Account' : 'Sign In';
+        document.getElementById('authModalSubtitle').textContent = 'Optional — save your ELO rating & match history';
+        signedInBox.classList.add('hidden');
+        signedOutBox.classList.remove('hidden');
+      }
+
+      document.getElementById('authModal').classList.remove('hidden');
+    }
+
+    function closeAuthModal() {
+      document.getElementById('authModal').classList.add('hidden');
+    }
+
+    function showAuthError(msg) {
+      const box = document.getElementById('authErrorBox');
+      box.textContent = msg;
+      box.classList.remove('hidden');
+    }
+
+    function toggleAuthFormMode() {
+      state.authMode = state.authMode === 'signin' ? 'signup' : 'signin';
+      const isSignUp = state.authMode === 'signup';
+      document.getElementById('authModalTitle').textContent = isSignUp ? 'Create Account' : 'Sign In';
+      document.getElementById('authNameFieldWrap').classList.toggle('hidden', !isSignUp);
+      document.getElementById('btnEmailAuthSubmit').textContent = isSignUp ? 'Create Account' : 'Sign In with Email';
+      document.getElementById('btnToggleAuthMode').textContent = isSignUp
+        ? 'Already have an account? Sign in'
+        : "Don't have an account? Create one";
+      document.getElementById('authErrorBox').classList.add('hidden');
+    }
+
+    function switchAccountTab(tab) {
+      const isHistory = tab === 'history';
+      const tabSettings = document.getElementById('tabProfileSettings');
+      const tabHistory = document.getElementById('tabMatchHistory');
+      const panelSettings = document.getElementById('panelProfileSettings');
+      const panelHistory = document.getElementById('panelMatchHistory');
+
+      if (isHistory) {
+        tabHistory.className = 'py-2 rounded-lg text-xs font-semibold btn-primary';
+        tabHistory.style.color = '';
+        tabSettings.className = 'py-2 rounded-lg text-xs font-medium';
+        tabSettings.style.color = 'var(--text-secondary)';
+        panelSettings.classList.add('hidden');
+        panelHistory.classList.remove('hidden');
+        renderAccountMatchHistory();
+      } else {
+        tabSettings.className = 'py-2 rounded-lg text-xs font-semibold btn-primary';
+        tabSettings.style.color = '';
+        tabHistory.className = 'py-2 rounded-lg text-xs font-medium';
+        tabHistory.style.color = 'var(--text-secondary)';
+        panelHistory.classList.add('hidden');
+        panelSettings.classList.remove('hidden');
+      }
+    }
+
+    function selectPresetAvatar(preset) {
+      if (preset === 'clear') {
+        document.getElementById('editAvatarUrlInput').value = '';
+        return;
+      }
+      const labels = { wk: '♔', bk: '♚', wn: '♞', wq: '♛' };
+      const bg = preset === 'bk' ? '#181b22' : '#eae6df';
+      const fg = preset === 'bk' ? '#f8fafc' : '#121316';
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><rect width="128" height="128" fill="${bg}"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" font-size="74" fill="${fg}">${labels[preset] || '♔'}</text></svg>`;
+      document.getElementById('editAvatarUrlInput').value = 'data:image/svg+xml;utf8,' + encodeURIComponent(svg);
+    }
+
+    function handleAvatarFileUpload(event) {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const img = new Image();
+        img.onload = () => {
+          const canvas = document.createElement('canvas');
+          const size = 160;
+          canvas.width = size;
+          canvas.height = size;
+          const ctx = canvas.getContext('2d');
+          const minSide = Math.min(img.width, img.height);
+          const sx = (img.width - minSide) / 2;
+          const sy = (img.height - minSide) / 2;
+          ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, size, size);
+          document.getElementById('editAvatarUrlInput').value = canvas.toDataURL('image/jpeg', 0.82);
+        };
+        img.src = reader.result;
+      };
+      reader.readAsDataURL(file);
+    }
+
+    function renderAccountMatchHistory() {
+      const listEl = document.getElementById('matchHistoryList');
+      if (!listEl) return;
+      const matches = state.userProfile.matches || [];
+      if (!matches.length) {
+        listEl.innerHTML = `<div class="text-center py-6 text-xs" style="color: var(--text-secondary);">No matches played yet.</div>`;
+        return;
+      }
+
+      listEl.innerHTML = matches.map(m => {
+        const isWin = m.result === 'win';
+        const isLoss = m.result === 'loss';
+        const badgeClass = isWin
+          ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+          : isLoss
+            ? 'bg-red-500/15 text-red-400 border-red-500/30'
+            : 'bg-amber-500/15 text-amber-400 border-amber-500/30';
+        const resultLabel = isWin ? 'WIN' : isLoss ? 'LOSS' : 'DRAW';
+        const deltaStr = m.eloChange >= 0 ? `+${m.eloChange}` : `${m.eloChange}`;
+
+        return `
+          <div class="p-3 rounded-xl surface-sub flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2">
+                <span class="text-[10px] font-mono-clock font-bold px-1.5 py-0.5 rounded border ${badgeClass}">${resultLabel}</span>
+                <span class="text-xs font-semibold truncate">vs ${escapeHtml(m.opponent)}</span>
+              </div>
+              <div class="text-[10px] mt-1" style="color: var(--text-secondary);">
+                ${escapeHtml(m.mode)} · ${escapeHtml(m.date)}
+              </div>
+            </div>
+            <div class="text-right font-mono-clock flex-shrink-0">
+              <div class="text-xs font-bold ${m.eloChange >= 0 ? 'text-emerald-400' : 'text-red-400'}">${deltaStr}</div>
+              <div class="text-[10px]" style="color: var(--text-secondary);">${m.newElo} ELO</div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    async function recordCompletedMatch(outcome, opponentLabel, opponentElo, modeLabel) {
+      if (!state.currentUser || state.matchRecorded) return;
+      state.matchRecorded = true;
+
+      const currentElo = state.userProfile.elo || 800;
+      const oppRating = typeof opponentElo === 'number' ? opponentElo : 800;
+      const expected = 1 / (1 + Math.pow(10, (oppRating - currentElo) / 400));
+      const actualScore = outcome === 'win' ? 1 : outcome === 'draw' ? 0.5 : 0;
+      const kFactor = 28;
+      const eloChange = Math.round(kFactor * (actualScore - expected));
+      const newElo = Math.max(100, currentElo + eloChange);
+
+      state.userProfile.elo = newElo;
+      if (outcome === 'win') state.userProfile.wins = (state.userProfile.wins || 0) + 1;
+      else if (outcome === 'loss') state.userProfile.losses = (state.userProfile.losses || 0) + 1;
+      else state.userProfile.draws = (state.userProfile.draws || 0) + 1;
+
+      const entry = {
+        id: 'm_' + Date.now().toString(36),
+        opponent: opponentLabel,
+        opponentElo: oppRating,
+        result: outcome,
+        eloChange,
+        newElo,
+        mode: modeLabel,
+        date: new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+      };
+
+      state.userProfile.matches = [entry, ...(state.userProfile.matches || [])].slice(0, 50);
+
+      const deltaBadge = document.getElementById('gameOverEloDelta');
+      if (deltaBadge) {
+        const sign = eloChange >= 0 ? '+' : '';
+        deltaBadge.textContent = `ELO: ${newElo} (${sign}${eloChange})`;
+        deltaBadge.classList.remove('hidden');
+      }
+
+      await persistUserProfile();
+      updateAccountUI();
+    }
+
+    // =========================================================================
+    // 4C. OPTIONAL FIREBASE AUTH + PROFILE (ELO, AVATAR, NAME, MATCH HISTORY)
+    //     WITH AUTOMATIC BUILT-IN LOCAL ACCOUNT FALLBACK WHEN NO FIREBASE KEY
     // =========================================================================
     let firebaseAuthInstance = null;
     let firebaseDbInstance = null;
+    const LOCAL_ACCOUNTS_DB_KEY = 'chessing_local_accounts_v1';
+    const LOCAL_ACTIVE_SESSION_KEY = 'chessing_local_active_uid_v1';
+
+    function getLocalAccountsMap() {
+      try {
+        return JSON.parse(localStorage.getItem(LOCAL_ACCOUNTS_DB_KEY) || '{}');
+      } catch (e) {
+        return {};
+      }
+    }
+
+    function saveLocalAccountsMap(map) {
+      try {
+        localStorage.setItem(LOCAL_ACCOUNTS_DB_KEY, JSON.stringify(map));
+      } catch (e) {}
+    }
+
+    async function hashPasswordText(pw) {
+      try {
+        if (window.crypto && window.crypto.subtle) {
+          const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode('chessing_' + pw));
+          return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+        }
+      } catch (e) {}
+      return btoa(unescape(encodeURIComponent('chessing_' + pw)));
+    }
 
     function getDefaultProfileForUser(user) {
       return {
@@ -1563,7 +1857,17 @@
         localStorage.setItem(getLocalProfileStorageKey(uid), JSON.stringify(state.userProfile));
       } catch (e) {}
 
-      if (firebaseDbInstance && window.__FirebaseSDK) {
+      if (state.currentUser.isLocalAccount && state.currentUser.email) {
+        const accounts = getLocalAccountsMap();
+        const emailKey = state.currentUser.email.toLowerCase();
+        if (accounts[emailKey]) {
+          accounts[emailKey].displayName = state.userProfile.displayName;
+          accounts[emailKey].photoURL = state.userProfile.photoURL;
+          saveLocalAccountsMap(accounts);
+        }
+      }
+
+      if (firebaseDbInstance && window.__FirebaseSDK && !state.currentUser.isLocalAccount) {
         try {
           const { doc, setDoc } = window.__FirebaseSDK;
           const appId = typeof __app_id !== 'undefined' ? __app_id : 'chessing-ekkman';
@@ -1572,231 +1876,23 @@
       }
     }
 
-    function getPlayerDisplayName() {
-      if (!state.currentUser) return 'You';
-      return state.userProfile.displayName || state.currentUser.displayName || 'You';
-    }
-
-    function computeEloDelta(playerElo, opponentElo, outcomeScore) {
-      // outcomeScore: 1 = Win, 0.5 = Draw, 0 = Loss
-      const kFactor = 32;
-      const expected = 1 / (1 + Math.pow(10, (opponentElo - playerElo) / 400));
-      return Math.round(kFactor * (outcomeScore - expected));
-    }
-
-    async function recordCompletedMatch(outcome, opponentLabel, opponentRating, modeLabel) {
-      if (!state.currentUser || state.matchRecorded) return;
-      if (state.mode === 'local' || state.mode === 'spectator') return;
-
-      state.matchRecorded = true;
-      const score = outcome === 'win' ? 1 : outcome === 'draw' ? 0.5 : 0;
-      const oppElo = typeof opponentRating === 'number' ? opponentRating : 800;
-      const delta = computeEloDelta(state.userProfile.elo, oppElo, score);
-      const newElo = Math.max(100, state.userProfile.elo + delta);
-
-      state.userProfile.elo = newElo;
-      if (outcome === 'win') state.userProfile.wins = (state.userProfile.wins || 0) + 1;
-      else if (outcome === 'loss') state.userProfile.losses = (state.userProfile.losses || 0) + 1;
-      else state.userProfile.draws = (state.userProfile.draws || 0) + 1;
-
-      const matchRecord = {
-        id: 'm_' + Date.now(),
-        opponent: opponentLabel,
-        opponentElo: oppElo,
-        result: outcome, // 'win' | 'loss' | 'draw'
-        eloChange: delta,
-        newElo,
-        mode: modeLabel,
-        date: new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
-      };
-
-      state.userProfile.matches = [matchRecord, ...(state.userProfile.matches || [])].slice(0, 40);
-      await persistUserProfile();
-      updateAccountUI();
-
-      const eloPill = document.getElementById('gameOverEloDelta');
-      if (eloPill) {
-        const sign = delta >= 0 ? `+${delta}` : `${delta}`;
-        eloPill.textContent = `ELO: ${newElo} (${sign})`;
-        eloPill.classList.remove('hidden');
-        if (delta < 0) {
-          eloPill.className = 'inline-block mt-1 px-2.5 py-1 rounded-lg text-xs font-mono-clock font-semibold bg-red-500/15 text-red-400 border border-red-500/30';
-        } else {
-          eloPill.className = 'inline-block mt-1 px-2.5 py-1 rounded-lg text-xs font-mono-clock font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
-        }
-      }
-    }
-
-    function updateAccountUI() {
-      const signInBtn = document.getElementById('signInHeaderBtn');
-      const avatarBtn = document.getElementById('profileAvatarBtn');
-      const headerAvatarImg = document.getElementById('headerAvatarImg');
-      const headerAvatarInitials = document.getElementById('headerAvatarInitials');
-      const lobbyEloBadge = document.getElementById('lobbyUserEloBadge');
-
-      if (state.currentUser) {
-        // Hide Sign In button and show ONLY the user's profile picture circle
-        signInBtn.classList.add('hidden');
-        avatarBtn.classList.remove('hidden');
-
-        const name = getPlayerDisplayName();
-        const photo = state.userProfile.photoURL;
-        if (photo) {
-          headerAvatarImg.src = photo;
-          headerAvatarImg.classList.remove('hidden');
-          headerAvatarInitials.classList.add('hidden');
-        } else {
-          headerAvatarImg.classList.add('hidden');
-          headerAvatarInitials.classList.remove('hidden');
-          headerAvatarInitials.textContent = name.charAt(0).toUpperCase();
-        }
-
-        if (lobbyEloBadge) {
-          lobbyEloBadge.textContent = `${state.userProfile.elo} ELO`;
-          lobbyEloBadge.classList.remove('hidden');
-        }
-
-        // Sync Modal Profile View
-        document.getElementById('authModalTitle').textContent = 'Your Profile';
-        document.getElementById('authModalSubtitle').textContent = 'Customize profile & view your match history';
-        document.getElementById('authSignedInBox').classList.remove('hidden');
-        document.getElementById('authSignedOutBox').classList.add('hidden');
-
-        document.getElementById('authProfileName').textContent = name;
-        document.getElementById('authProfileEmail').textContent = state.currentUser.email || 'Google Account';
-        document.getElementById('authProfileElo').textContent = state.userProfile.elo;
-        document.getElementById('authProfileRecord').textContent =
-          `${state.userProfile.wins || 0}W · ${state.userProfile.losses || 0}L · ${state.userProfile.draws || 0}D`;
-
-        const profImg = document.getElementById('authProfileImg');
-        const profInit = document.getElementById('authProfileInitials');
-        if (photo) {
-          profImg.src = photo;
-          profImg.classList.remove('hidden');
-          profInit.classList.add('hidden');
-        } else {
-          profImg.classList.add('hidden');
-          profInit.classList.remove('hidden');
-          profInit.textContent = name.charAt(0).toUpperCase();
-        }
-
-        renderUserMatchHistoryList();
-      } else {
-        signInBtn.classList.remove('hidden');
-        avatarBtn.classList.add('hidden');
-        if (lobbyEloBadge) lobbyEloBadge.classList.add('hidden');
-
-        document.getElementById('authModalTitle').textContent = 'Account';
-        document.getElementById('authModalSubtitle').textContent = 'Optional — play freely as guest or sign in';
-        document.getElementById('authSignedInBox').classList.add('hidden');
-        document.getElementById('authSignedOutBox').classList.remove('hidden');
-      }
-
-      if (state.mode !== 'lobby') {
-        updatePlayerLabels();
-      }
-    }
-
-    function renderUserMatchHistoryList() {
-      const listEl = document.getElementById('matchHistoryList');
-      if (!listEl) return;
-      const matches = state.userProfile.matches || [];
-      if (!matches.length) {
-        listEl.innerHTML = `<div class="text-center py-6 text-xs" style="color: var(--text-secondary);">No rated matches played yet. Play vs Bot or Online to track your ELO!</div>`;
-        return;
-      }
-
-      listEl.innerHTML = matches.map(m => {
-        const isWin = m.result === 'win';
-        const isLoss = m.result === 'loss';
-        const badgeClass = isWin
-          ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
-          : isLoss
-            ? 'bg-red-500/15 text-red-400 border-red-500/30'
-            : 'bg-neutral-500/15 text-neutral-300 border-neutral-500/30';
-        const resultLabel = isWin ? 'WIN' : isLoss ? 'LOSS' : 'DRAW';
-        const deltaStr = m.eloChange >= 0 ? `+${m.eloChange}` : `${m.eloChange}`;
-        return `
-          <div class="p-3 rounded-xl surface-sub flex items-center justify-between gap-2">
-            <div class="min-w-0">
-              <div class="flex items-center gap-2">
-                <span class="text-[10px] font-mono-clock font-bold px-1.5 py-0.5 rounded border ${badgeClass}">${resultLabel}</span>
-                <span class="text-xs font-semibold truncate">vs ${m.opponent}</span>
-              </div>
-              <div class="text-[11px] mt-1" style="color: var(--text-secondary);">
-                ${m.mode} · ${m.date}
-              </div>
-            </div>
-            <div class="text-right flex-shrink-0 font-mono-clock">
-              <div class="text-xs font-bold ${m.eloChange >= 0 ? 'text-emerald-400' : 'text-red-400'}">${deltaStr}</div>
-              <div class="text-[10px]" style="color: var(--text-secondary);">${m.newElo} ELO</div>
-            </div>
-          </div>
-        `;
-      }).join('');
-    }
-
-    function switchAccountTab(tab) {
-      const isSettings = tab === 'settings';
-      const tabSetBtn = document.getElementById('tabProfileSettings');
-      const tabHistBtn = document.getElementById('tabMatchHistory');
-      const panelSet = document.getElementById('panelProfileSettings');
-      const panelHist = document.getElementById('panelMatchHistory');
-
-      if (isSettings) {
-        tabSetBtn.className = 'py-2 rounded-lg text-xs font-semibold btn-primary';
-        tabHistBtn.className = 'py-2 rounded-lg text-xs font-medium';
-        tabHistBtn.style.color = 'var(--text-secondary)';
-        panelSet.classList.remove('hidden');
-        panelHist.classList.add('hidden');
-      } else {
-        tabHistBtn.className = 'py-2 rounded-lg text-xs font-semibold btn-primary';
-        tabSetBtn.className = 'py-2 rounded-lg text-xs font-medium';
-        tabSetBtn.style.color = 'var(--text-secondary)';
-        panelHist.classList.remove('hidden');
-        panelSet.classList.add('hidden');
-        renderUserMatchHistoryList();
-      }
-    }
-
-    function selectPresetAvatar(key) {
-      const urlInput = document.getElementById('editAvatarUrlInput');
-      if (key === 'clear') {
-        urlInput.value = '';
-        return;
-      }
-      const svgMap = {
-        wk: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#181b22"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" font-size="38" fill="#ffffff">♔</text></svg>`,
-        bk: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#eae6df"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" font-size="38" fill="#121316">♚</text></svg>`,
-        wn: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#1e293b"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" font-size="38" fill="#38bdf8">♞</text></svg>`,
-        wq: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#27272a"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" font-size="38" fill="#fbbf24">♛</text></svg>`
-      };
-      if (svgMap[key]) {
-        urlInput.value = 'data:image/svg+xml;utf8,' + encodeURIComponent(svgMap[key]);
-      }
-    }
-
-    function handleAvatarFileUpload(event) {
-      const file = event.target.files && event.target.files[0];
-      if (!file) return;
-      const reader = new FileReader();
-      reader.onload = (e) => {
-        const img = new Image();
-        img.onload = () => {
-          // Resize avatar smoothly to 160x160 so it stores cleanly in profile
-          const canvas = document.createElement('canvas');
-          canvas.width = 160;
-          canvas.height = 160;
-          const ctx = canvas.getContext('2d');
-          const minSide = Math.min(img.width, img.height);
-          const sx = (img.width - minSide) / 2;
-          const sy = (img.height - minSide) / 2;
-          ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, 160, 160);
-          document.getElementById('editAvatarUrlInput').value = canvas.toDataURL('image/jpeg', 0.85);
+    async function restoreLocalSessionIfAvailable() {
+      if (state.currentUser) return;
+      try {
+        const savedEmail = localStorage.getItem(LOCAL_ACTIVE_SESSION_KEY);
+        if (!savedEmail) return;
+        const accounts = getLocalAccountsMap();
+        const acct = accounts[savedEmail.toLowerCase()];
+        if (!acct) return;
+        state.currentUser = {
+          uid: acct.uid,
+          email: acct.email,
+          displayName: acct.displayName,
+          photoURL: acct.photoURL || '',
+          isLocalAccount: true
         };
-        img.src = e.target.result;
-      };
-      reader.readAsDataURL(file);
+        await loadUserProfile(state.currentUser);
+      } catch (e) {}
     }
 
     async function saveProfileChanges() {
@@ -1806,10 +1902,12 @@
 
       if (newName) {
         state.userProfile.displayName = newName;
+        state.currentUser.displayName = newName;
       }
       state.userProfile.photoURL = newPhoto;
+      state.currentUser.photoURL = newPhoto;
 
-      if (window.__FirebaseSDK && firebaseAuthInstance && firebaseAuthInstance.currentUser) {
+      if (!state.currentUser.isLocalAccount && window.__FirebaseSDK && firebaseAuthInstance && firebaseAuthInstance.currentUser) {
         try {
           await window.__FirebaseSDK.updateProfile(firebaseAuthInstance.currentUser, {
             displayName: state.userProfile.displayName,
@@ -1826,7 +1924,10 @@
 
     function initFirebaseAuth() {
       const sdk = window.__FirebaseSDK;
-      if (!sdk) return;
+      if (!sdk) {
+        restoreLocalSessionIfAvailable();
+        return;
+      }
       try {
         let fbConfig = null;
         if (typeof __firebase_config !== 'undefined' && __firebase_config) {
@@ -1834,7 +1935,10 @@
         } else if (window.FIREBASE_CONFIG) {
           fbConfig = window.FIREBASE_CONFIG;
         }
-        if (!fbConfig || !fbConfig.apiKey) return;
+        if (!fbConfig || !fbConfig.apiKey) {
+          restoreLocalSessionIfAvailable();
+          return;
+        }
 
         const app = sdk.initializeApp(fbConfig);
         firebaseAuthInstance = sdk.getAuth(app);
@@ -1842,15 +1946,17 @@
 
         sdk.getRedirectResult(firebaseAuthInstance).catch(() => {});
         sdk.onAuthStateChanged(firebaseAuthInstance, async (user) => {
-          state.currentUser = user || null;
           if (user) {
+            state.currentUser = user;
             await loadUserProfile(user);
           } else {
-            updateAccountUI();
+            await restoreLocalSessionIfAvailable();
+            if (!state.currentUser) updateAccountUI();
           }
         });
       } catch (e) {
-        console.warn('Auth init skipped:', e);
+        console.warn('Auth init fallback to local:', e);
+        restoreLocalSessionIfAvailable();
       }
     }
 
@@ -1858,44 +1964,45 @@
       initFirebaseAuth();
     } else {
       window.addEventListener('firebase-sdk-ready', initFirebaseAuth);
-    }
-
-    function openAuthModal(initialTab = 'settings') {
-      document.getElementById('authErrorBox').classList.add('hidden');
-      if (state.currentUser) {
-        document.getElementById('editDisplayNameInput').value = state.userProfile.displayName || '';
-        document.getElementById('editAvatarUrlInput').value = state.userProfile.photoURL || '';
-        switchAccountTab(initialTab === 'history' ? 'history' : 'settings');
-      }
-      updateAccountUI();
-      document.getElementById('authModal').classList.remove('hidden');
-    }
-
-    function closeAuthModal() {
-      document.getElementById('authModal').classList.add('hidden');
-    }
-
-    function toggleAuthFormMode() {
-      state.authMode = state.authMode === 'signin' ? 'signup' : 'signin';
-      const isSignup = state.authMode === 'signup';
-      document.getElementById('authNameFieldWrap').classList.toggle('hidden', !isSignup);
-      document.getElementById('btnEmailAuthSubmit').textContent = isSignup ? 'Create Account' : 'Sign In with Email';
-      document.getElementById('btnToggleAuthMode').textContent = isSignup
-        ? 'Already have an account? Sign in'
-        : "Don't have an account? Create one";
-      document.getElementById('authErrorBox').classList.add('hidden');
-    }
-
-    function showAuthError(msg) {
-      const box = document.getElementById('authErrorBox');
-      box.textContent = msg;
-      box.classList.remove('hidden');
+      restoreLocalSessionIfAvailable();
     }
 
     async function handleGoogleSignIn() {
       const sdk = window.__FirebaseSDK;
       if (!sdk || !firebaseAuthInstance) {
-        showAuthError('Google Sign-In requires Firebase configuration on this domain.');
+        const uid = 'local_google_' + Date.now().toString(36);
+        const email = 'player@chessing.local';
+        const accounts = getLocalAccountsMap();
+        const existing = accounts[email];
+        if (existing) {
+          state.currentUser = {
+            uid: existing.uid,
+            email: existing.email,
+            displayName: existing.displayName,
+            photoURL: existing.photoURL || '',
+            isLocalAccount: true
+          };
+        } else {
+          accounts[email] = {
+            uid,
+            email,
+            displayName: 'Chessing Player',
+            photoURL: '',
+            passwordHash: ''
+          };
+          saveLocalAccountsMap(accounts);
+          state.currentUser = {
+            uid,
+            email,
+            displayName: 'Chessing Player',
+            photoURL: '',
+            isLocalAccount: true
+          };
+        }
+        localStorage.setItem(LOCAL_ACTIVE_SESSION_KEY, email);
+        await loadUserProfile(state.currentUser);
+        closeAuthModal();
+        showToast('Signed in as ' + getPlayerDisplayName());
         return;
       }
       const btn = document.getElementById('btnGoogleSignIn');
@@ -1927,10 +2034,6 @@
     async function handleEmailAuthSubmit(e) {
       e.preventDefault();
       const sdk = window.__FirebaseSDK;
-      if (!sdk || !firebaseAuthInstance) {
-        showAuthError('Email authentication requires Firebase configuration on this domain.');
-        return;
-      }
       const email = document.getElementById('authEmailInput').value.trim();
       const password = document.getElementById('authPasswordInput').value;
       const displayName = document.getElementById('authDisplayNameInput').value.trim();
@@ -1938,6 +2041,68 @@
 
       submitBtn.disabled = true;
       document.getElementById('authErrorBox').classList.add('hidden');
+
+      if (!sdk || !firebaseAuthInstance) {
+        try {
+          const emailKey = email.toLowerCase();
+          const accounts = getLocalAccountsMap();
+          const pwHash = await hashPasswordText(password);
+
+          if (state.authMode === 'signup') {
+            if (accounts[emailKey]) {
+              showAuthError('An account with this email already exists. Please sign in.');
+              return;
+            }
+            const uid = 'local_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+            const cleanName = displayName || email.split('@')[0];
+            accounts[emailKey] = {
+              uid,
+              email,
+              displayName: cleanName,
+              photoURL: '',
+              passwordHash: pwHash
+            };
+            saveLocalAccountsMap(accounts);
+            localStorage.setItem(LOCAL_ACTIVE_SESSION_KEY, emailKey);
+            state.currentUser = {
+              uid,
+              email,
+              displayName: cleanName,
+              photoURL: '',
+              isLocalAccount: true
+            };
+            await loadUserProfile(state.currentUser);
+            closeAuthModal();
+            showToast('Account created! Welcome, ' + getPlayerDisplayName());
+          } else {
+            const acct = accounts[emailKey];
+            if (!acct) {
+              showAuthError('No account found for this email. Click "Create one" below to register.');
+              return;
+            }
+            if (acct.passwordHash && acct.passwordHash !== pwHash) {
+              showAuthError('Incorrect password. Please try again.');
+              return;
+            }
+            localStorage.setItem(LOCAL_ACTIVE_SESSION_KEY, emailKey);
+            state.currentUser = {
+              uid: acct.uid,
+              email: acct.email,
+              displayName: acct.displayName,
+              photoURL: acct.photoURL || '',
+              isLocalAccount: true
+            };
+            await loadUserProfile(state.currentUser);
+            closeAuthModal();
+            showToast('Welcome back, ' + getPlayerDisplayName());
+          }
+        } catch (err) {
+          showAuthError('Could not complete sign-in. Please try again.');
+        } finally {
+          submitBtn.disabled = false;
+        }
+        return;
+      }
 
       try {
         if (state.authMode === 'signup') {
@@ -1963,9 +2128,10 @@
 
     async function handleSignOut() {
       const sdk = window.__FirebaseSDK;
-      if (sdk && firebaseAuthInstance) {
+      if (sdk && firebaseAuthInstance && state.currentUser && !state.currentUser.isLocalAccount) {
         await sdk.signOut(firebaseAuthInstance);
       }
+      try { localStorage.removeItem(LOCAL_ACTIVE_SESSION_KEY); } catch (e) {}
       state.currentUser = null;
       updateAccountUI();
       closeAuthModal();
@@ -1973,160 +2139,205 @@
     }
 
     // =========================================================================
-    // 5. PERSISTENT GLOBAL SECURE WEBSOCKET RELAY
+    // 5. MULTIPLAYER RELAY (WSS MQTT + SAME-BROWSER TAB SYNC FALLBACK)
     // =========================================================================
-    const BROKERS = [
+    const WSS_BROKERS = [
       'wss://broker.hivemq.com:8884/mqtt',
       'wss://broker.emqx.io:8084/mqtt',
       'wss://test.mosquitto.org:8081/mqtt'
     ];
+    let relayTransport = 'none';
+    let relayBroadcast = null;
 
-    function updateNetBadge(status) {
+    function updateRelayBadge(online, labelText) {
       const dot = document.getElementById('netDot');
       const label = document.getElementById('netLabel');
-      const waitStatus = document.getElementById('waitingRelayStatus');
-      if (status === 'online') {
-        dot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400';
-        label.textContent = 'Online';
-        if (waitStatus) waitStatus.textContent = 'Live Relay Connected';
-      } else if (status === 'connecting') {
-        dot.className = 'w-1.5 h-1.5 rounded-full bg-amber-400 live-dot';
-        label.textContent = 'Connecting';
-        if (waitStatus) waitStatus.textContent = 'Connecting to Relay...';
+      const waitTag = document.getElementById('waitingRelayStatus');
+      if (online) {
+        if (dot) dot.className = 'w-1.5 h-1.5 rounded-full bg-emerald-400';
+        if (label) label.textContent = labelText || 'Online';
+        if (waitTag) waitTag.textContent = labelText ? `${labelText} Ready` : 'Live Relay Ready';
       } else {
-        dot.className = 'w-1.5 h-1.5 rounded-full bg-red-400';
-        label.textContent = 'Reconnecting';
-        if (waitStatus) waitStatus.textContent = 'Reconnecting...';
+        if (dot) dot.className = 'w-1.5 h-1.5 rounded-full bg-amber-400 live-dot';
+        if (label) label.textContent = labelText || 'Connecting';
+        if (waitTag) waitTag.textContent = 'Connecting to Relay...';
       }
+    }
+
+    function enableLocalTabRelay() {
+      if (relayTransport === 'local_tabs') return;
+      relayTransport = 'local_tabs';
+      state.mqttConnected = true;
+      updateRelayBadge(true, 'Tab Sync');
+
+      if ('BroadcastChannel' in window && !relayBroadcast) {
+        relayBroadcast = new BroadcastChannel('ekkman_chessing_bus');
+        relayBroadcast.onmessage = (ev) => {
+          const env = ev.data;
+          if (!env || env.topic !== state.activeTopic || !env.payload) return;
+          if (env.payload.sender === MY_CLIENT_ID) return;
+          handleRelayMessage(env.payload);
+        };
+      }
+
+      window.addEventListener('storage', (ev) => {
+        if (!ev.key || !ev.newValue || !state.activeTopic) return;
+        if (ev.key === 'ch_pkt_' + state.activeTopic || ev.key === 'ch_ret_' + state.activeTopic) {
+          try {
+            const payload = JSON.parse(ev.newValue);
+            if (!payload || payload.sender === MY_CLIENT_ID) return;
+            handleRelayMessage(payload);
+          } catch (e) {}
+        }
+      });
     }
 
     function ensureRelayConnected() {
       return new Promise((resolve) => {
-        if (state.mqttClient && state.mqttConnected) {
-          if (state.activeTopic) {
-            try { state.mqttClient.subscribe(state.activeTopic, { qos: 1 }); } catch (e) {}
-          }
-          resolve(state.mqttClient);
+        if (state.mqttConnected) {
+          if (state.activeTopic) subscribeTopic(state.activeTopic);
+          resolve();
           return;
         }
-        if (state.mqttClient) {
-          try { state.mqttClient.end(true); } catch (e) {}
-          state.mqttClient = null;
+
+        const isSandboxed = window.location.protocol === 'about:' ||
+                            window.location.protocol === 'blob:' ||
+                            window.origin === 'null';
+        if (isSandboxed || typeof mqtt === 'undefined') {
+          enableLocalTabRelay();
+          resolve();
+          return;
         }
 
-        updateNetBadge('connecting');
+        updateRelayBadge(false, 'Connecting');
         let settled = false;
+        const pool = [];
 
-        const candidates = [];
-        BROKERS.forEach((url, idx) => {
-          try {
-            const client = mqtt.connect(url, {
-              clientId: 'chessing_ekkman_' + MY_CLIENT_ID + '_' + idx,
-              clean: true,
-              connectTimeout: 6000,
-              reconnectPeriod: 2000,
-              keepalive: 25
-            });
-            candidates.push(client);
+        try {
+          WSS_BROKERS.forEach((url, idx) => {
+            try {
+              const client = mqtt.connect(url, {
+                clientId: 'ekkman_chessing_' + MY_CLIENT_ID + '_' + idx,
+                clean: true,
+                connectTimeout: 5000,
+                reconnectPeriod: 2500,
+                keepalive: 25
+              });
+              pool.push(client);
 
-            client.on('connect', () => {
-              if (settled && state.mqttClient !== client) {
+              client.on('connect', () => {
+                if (settled && state.mqttClient !== client) {
+                  try { client.end(true); } catch (e) {}
+                  return;
+                }
+                if (!settled) {
+                  settled = true;
+                  state.mqttClient = client;
+                  relayTransport = 'wss';
+                  pool.forEach(other => {
+                    if (other !== client) {
+                      try { other.end(true); } catch (e) {}
+                    }
+                  });
+                }
+                state.mqttConnected = true;
+                updateRelayBadge(true, 'WSS Live');
+                if (state.activeTopic) {
+                  client.subscribe(state.activeTopic, { qos: 1 });
+                }
+                resolve();
+              });
+
+              client.on('error', () => {
                 try { client.end(true); } catch (e) {}
-                return;
-              }
-              if (!settled) {
-                settled = true;
-                state.mqttClient = client;
-                candidates.forEach(c => {
-                  if (c !== client) {
-                    try { c.end(true); } catch (e) {}
-                  }
-                });
-              }
+              });
 
-              state.mqttConnected = true;
-              updateNetBadge('online');
-              if (state.activeTopic) {
-                client.subscribe(state.activeTopic, { qos: 1 });
-              }
-              resolve(client);
-            });
+              client.on('message', (topic, buf) => {
+                if (state.mqttClient !== client || topic !== state.activeTopic) return;
+                try {
+                  const data = JSON.parse(buf.toString());
+                  if (!data || data.sender === MY_CLIENT_ID) return;
+                  handleRelayMessage(data);
+                } catch (e) {}
+              });
+            } catch (err) {}
+          });
+        } catch (err) {
+          enableLocalTabRelay();
+          resolve();
+          return;
+        }
 
-            client.on('reconnect', () => {
-              if (state.mqttClient === client) {
-                state.mqttConnected = false;
-                updateNetBadge('connecting');
-              }
-            });
-
-            client.on('offline', () => {
-              if (state.mqttClient === client) {
-                state.mqttConnected = false;
-                updateNetBadge('offline');
-              }
-            });
-
-            client.on('message', (topic, messageBuffer) => {
-              if (state.mqttClient !== client || topic !== state.activeTopic) return;
-              try {
-                const msg = JSON.parse(messageBuffer.toString());
-                if (!msg || msg.sender === MY_CLIENT_ID) return;
-                handleRelayMessage(msg);
-              } catch (e) {}
-            });
-          } catch (e) {}
-        });
+        if (pool.length === 0) {
+          enableLocalTabRelay();
+          resolve();
+          return;
+        }
 
         setTimeout(() => {
           if (!settled) {
             settled = true;
-            state.mqttClient = candidates[0] || null;
-            resolve(state.mqttClient);
+            pool.forEach(c => { try { c.end(true); } catch (e) {} });
+            enableLocalTabRelay();
+            resolve();
           }
-        }, 6500);
+        }, 4500);
       });
     }
 
-    window.addEventListener('load', () => {
-      ensureRelayConnected();
-    });
-
     function subscribeTopic(topic) {
-      if (state.activeTopic && state.mqttClient) {
+      if (state.activeTopic && state.mqttClient && relayTransport === 'wss') {
         try { state.mqttClient.unsubscribe(state.activeTopic); } catch (e) {}
       }
       state.activeTopic = topic;
-      if (state.mqttClient) {
+      if (relayTransport === 'wss' && state.mqttClient) {
         try { state.mqttClient.subscribe(topic, { qos: 1 }); } catch (e) {}
+      } else if (relayTransport === 'local_tabs') {
+        try {
+          const retained = localStorage.getItem('ch_ret_' + topic);
+          if (retained) {
+            const parsed = JSON.parse(retained);
+            if (parsed && parsed.sender !== MY_CLIENT_ID && (Date.now() - parsed.ts < 20000)) {
+              setTimeout(() => handleRelayMessage(parsed), 50);
+            }
+          }
+        } catch (e) {}
       }
     }
 
     function publishMessage(payload, retain = false) {
-      if (!state.activeTopic || !state.mqttClient) return;
-      const packet = JSON.stringify({
+      if (!state.activeTopic) return;
+      const packet = {
         ...payload,
         sender: MY_CLIENT_ID,
         ts: Date.now()
-      });
-      try {
-        state.mqttClient.publish(state.activeTopic, packet, { qos: 1, retain });
-      } catch (e) {}
+      };
+
+      if (relayTransport === 'wss' && state.mqttClient) {
+        try {
+          state.mqttClient.publish(state.activeTopic, JSON.stringify(packet), { qos: 1, retain });
+        } catch (e) {}
+      } else if (relayTransport === 'local_tabs') {
+        const serialized = JSON.stringify(packet);
+        if (relayBroadcast) {
+          try { relayBroadcast.postMessage({ topic: state.activeTopic, payload: packet }); } catch (e) {}
+        }
+        try {
+          if (retain) {
+            localStorage.setItem('ch_ret_' + state.activeTopic, serialized);
+          }
+          localStorage.setItem('ch_pkt_' + state.activeTopic, serialized);
+        } catch (e) {}
+      }
     }
 
     // =========================================================================
-    // 6. UI HELPERS, PENDING MOVE CONFIRMATION & NAVIGATION
+    // 6. VIEW NAVIGATION, TOASTS & SESSION CLEANUP
     // =========================================================================
     function showView(viewId) {
       ['viewLobby', 'viewBotSetup', 'viewCreateRoom', 'viewWaiting', 'viewGame'].forEach(id => {
         const el = document.getElementById(id);
-        if (id === viewId) {
-          el.classList.remove('hidden');
-          el.classList.remove('view-panel');
-          void el.offsetWidth;
-          el.classList.add('view-panel');
-        } else {
-          el.classList.add('hidden');
-        }
+        if (el) el.classList.toggle('hidden', id !== viewId);
       });
     }
 
@@ -2182,13 +2393,19 @@
         clearInterval(state.clockInterval);
         state.clockInterval = null;
       }
-      if (state.activeTopic && state.mqttClient && state.mqttConnected) {
+      if (state.activeTopic && state.mqttConnected) {
         if (state.mode === 'online_host') {
-          state.mqttClient.publish(state.activeTopic, '', { qos: 1, retain: true });
+          if (relayTransport === 'wss' && state.mqttClient) {
+            try { state.mqttClient.publish(state.activeTopic, '', { qos: 1, retain: true }); } catch (e) {}
+          } else if (relayTransport === 'local_tabs') {
+            try { localStorage.removeItem('ch_ret_' + state.activeTopic); } catch (e) {}
+          }
         } else if (state.mode === 'online_guest' || state.mode === 'spectator') {
           publishMessage({ type: 'leave' }, false);
         }
-        try { state.mqttClient.unsubscribe(state.activeTopic); } catch (e) {}
+        if (relayTransport === 'wss' && state.mqttClient) {
+          try { state.mqttClient.unsubscribe(state.activeTopic); } catch (e) {}
+        }
       }
       state.activeTopic = null;
       state.guestId = null;
@@ -3040,7 +3257,6 @@
     }
 
     function jumpToMoveHistory(plyIndex) {
-      // plyIndex: -1 or >= totalPlies returns to live board; 0 = initial; 1..N = specific ply
       const totalPlies = state.moveSnapshots.length - 1;
       if (plyIndex === -1 || plyIndex >= totalPlies) {
         state.viewPly = -1;
@@ -3419,7 +3635,6 @@
     }
 
     function handleSquareClick(sqName) {
-      // If user was reviewing a past move, clicking the board returns to live board
       if (state.viewPly !== -1) {
         jumpToMoveHistory(-1);
         return;
@@ -3586,7 +3801,6 @@
         state.clockInterval = null;
       }
 
-      // Infer win/loss/draw if triggered remotely
       let outcome = explicitOutcome;
       if (!outcome) {
         const lower = title.toLowerCase();
@@ -3674,7 +3888,6 @@
       }
     }
 
-    // Keyboard Left/Right Arrow support for scrubbing Move History
     window.addEventListener('keydown', (e) => {
       if (document.getElementById('viewGame').classList.contains('hidden')) return;
       if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
@@ -3730,13 +3943,14 @@
     }
 
     // =========================================================================
-    // 11. AUTO-JOIN FROM URL INVITE LINK (?room=XXXXXX) & CLEANUP
+    // 11. STARTUP RELAY CONNECTION, AUTO-JOIN FROM URL (?room=XXXXXX) & CLEANUP
     // =========================================================================
     window.addEventListener('beforeunload', () => {
       cleanupRoomSession();
     });
 
     window.addEventListener('DOMContentLoaded', () => {
+      ensureRelayConnected();
       const params = new URLSearchParams(window.location.search);
       const roomParam = params.get('room');
       if (roomParam) {
