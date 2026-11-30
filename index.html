@@ -16,10 +16,10 @@
   <!-- Chess.js for 100% compliant chess rules & legal move validation -->
   <script src="https://cdnjs.cloudflare.com/ajax/libs/chess.js/0.10.3/chess.min.js"></script>
 
-  <!-- MQTT.js over Secure WebSockets (WSS) for 100% NAT/Firewall-proof Global Multiplayer -->
+  <!-- MQTT.js over Secure WebSockets (WSS) for Global Multiplayer -->
   <script src="https://unpkg.com/mqtt@5.10.1/dist/mqtt.min.js"></script>
 
-  <!-- Firebase Auth & App SDKs for Optional Google & Email Sign-In -->
+  <!-- Firebase Auth & Firestore SDKs for Optional Google & Email Sign-In + Cloud Profile/History -->
   <script type="module">
     import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
     import {
@@ -34,6 +34,12 @@
       signOut,
       onAuthStateChanged
     } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import {
+      getFirestore,
+      doc,
+      getDoc,
+      setDoc
+    } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
 
     window.__FirebaseSDK = {
       initializeApp,
@@ -46,7 +52,11 @@
       createUserWithEmailAndPassword,
       updateProfile,
       signOut,
-      onAuthStateChanged
+      onAuthStateChanged,
+      getFirestore,
+      doc,
+      getDoc,
+      setDoc
     };
     window.dispatchEvent(new Event('firebase-sdk-ready'));
   </script>
@@ -93,6 +103,10 @@
       transition: background-color 0.22s ease,
                   border-color 0.22s ease,
                   color 0.18s ease;
+    }
+
+    input {
+      user-select: text;
     }
 
     body {
@@ -371,6 +385,24 @@
       cursor: pointer;
       box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
     }
+
+    /* Clickable Move History Cells */
+    .move-cell {
+      cursor: pointer;
+      border-radius: 4px;
+      padding: 2px 6px;
+      transition: background-color 0.14s ease, color 0.14s ease;
+    }
+    .move-cell:hover {
+      background-color: rgba(255, 255, 255, 0.08);
+    }
+    html.light .move-cell:hover {
+      background-color: rgba(0, 0, 0, 0.06);
+    }
+    .move-cell.active-ply {
+      background-color: var(--accent);
+      color: var(--accent-text);
+    }
   </style>
 </head>
 <body class="flex flex-col justify-between">
@@ -392,7 +424,7 @@
         </div>
       </button>
 
-      <!-- Right Controls: Server Status, Music Toggle, Settings, Theme Switch, Account -->
+      <!-- Right Controls: Server Status, Music Toggle, Settings, Theme Switch, Account / Avatar -->
       <div class="flex items-center gap-2">
         <div id="netBadge" class="hidden md:inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[11px] font-medium surface-sub"
              style="color: var(--text-secondary);">
@@ -422,11 +454,19 @@
           <span id="themeLabel" class="hidden sm:inline">Light</span>
         </button>
 
-        <button id="accountHeaderBtn" onclick="openAuthModal()" aria-label="Sign in or manage account" title="Optional Account Sign In"
+        <!-- Sign In Button (Shown when signed out) -->
+        <button id="signInHeaderBtn" onclick="openAuthModal('signin')" aria-label="Sign in" title="Optional Account Sign In"
           class="btn-secondary rounded-md px-3 py-1.5 text-xs font-medium inline-flex items-center gap-1.5">
-          <img id="headerUserAvatar" class="hidden w-4 h-4 rounded-full object-cover" alt="" />
-          <svg id="headerUserIcon" class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
-          <span id="headerUserLabel" class="max-w-[90px] truncate">Sign In</span>
+          <svg class="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
+          <span>Sign In</span>
+        </button>
+
+        <!-- Profile Picture Avatar Button ONLY (Shown when signed in) -->
+        <button id="profileAvatarBtn" onclick="openAuthModal('profile')" aria-label="Open profile and match history" title="Profile Settings & Match History"
+          class="hidden w-8 h-8 rounded-full overflow-hidden border flex items-center justify-center flex-shrink-0 focus:outline-none hover:scale-105 transition-transform"
+          style="border-color: var(--text-primary); background-color: var(--bg-tertiary);">
+          <img id="headerAvatarImg" class="hidden w-full h-full object-cover" alt="Profile picture" />
+          <span id="headerAvatarInitials" class="text-xs font-bold">U</span>
         </button>
       </div>
     </div>
@@ -440,7 +480,10 @@
       <div class="surface-card rounded-2xl p-6 space-y-5">
         <div class="flex items-center justify-between">
           <h1 class="text-2xl font-bold tracking-tight">Chessing</h1>
-          <span class="text-[11px] font-mono-clock px-2 py-0.5 rounded surface-sub" style="color: var(--text-secondary);">v2.2</span>
+          <div class="flex items-center gap-1.5">
+            <span id="lobbyUserEloBadge" class="hidden text-[11px] font-mono-clock font-semibold px-2 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">800 ELO</span>
+            <span class="text-[11px] font-mono-clock px-2 py-0.5 rounded surface-sub" style="color: var(--text-secondary);">v2.3</span>
+          </div>
         </div>
 
         <div class="space-y-2.5">
@@ -668,12 +711,13 @@
           <!-- Top Player Bar (Opponent) -->
           <div class="w-full surface-card rounded-xl px-3.5 py-2.5 flex items-center justify-between">
             <div class="flex items-center gap-2.5 min-w-0">
-              <div id="topAvatar" class="w-7 h-7 rounded-lg flex-shrink-0 flex items-center justify-center surface-sub">
+              <div id="topAvatar" class="w-7 h-7 rounded-lg flex-shrink-0 flex items-center justify-center surface-sub overflow-hidden">
                 <span class="w-3 h-3 rounded-full bg-neutral-900 border border-neutral-400"></span>
               </div>
               <div class="min-w-0">
                 <div class="flex items-center gap-2">
                   <span id="topName" class="text-sm font-medium truncate">Opponent</span>
+                  <span id="topEloBadge" class="hidden text-[10px] font-mono-clock px-1.5 py-0.2 rounded surface-sub" style="color: var(--text-secondary);"></span>
                   <span id="topTurnBadge" class="hidden text-[10px] font-semibold px-1.5 py-0.5 rounded"
                         style="background-color: var(--accent); color: var(--accent-text);">TURN</span>
                 </div>
@@ -692,7 +736,18 @@
             <div id="animLayer" class="anim-layer"></div>
           </div>
 
-          <!-- Move Confirmation Action Bar (Visible only when user enables Confirm Moves and selects a move) -->
+          <!-- History Review Banner (Appears when inspecting a past move) -->
+          <div id="reviewModeBar" class="hidden w-full surface-card rounded-xl px-3.5 py-2 flex items-center justify-between gap-2 border-amber-500/40">
+            <div class="flex items-center gap-2 min-w-0">
+              <span class="w-2 h-2 rounded-full bg-amber-400 flex-shrink-0"></span>
+              <span id="reviewModeLabel" class="text-xs font-medium truncate">Viewing move 1</span>
+            </div>
+            <button onclick="jumpToMoveHistory(-1)" class="btn-primary px-3 py-1 rounded-lg text-xs font-semibold flex-shrink-0">
+              Return to Live
+            </button>
+          </div>
+
+          <!-- Move Confirmation Action Bar -->
           <div id="confirmMoveBar" class="hidden w-full surface-card rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2 border-emerald-500/40">
             <div class="flex items-center gap-2 min-w-0">
               <span class="w-2 h-2 rounded-full bg-emerald-400 flex-shrink-0"></span>
@@ -707,12 +762,13 @@
           <!-- Bottom Player Bar (You) -->
           <div class="w-full surface-card rounded-xl px-3.5 py-2.5 flex items-center justify-between">
             <div class="flex items-center gap-2.5 min-w-0">
-              <div id="bottomAvatar" class="w-7 h-7 rounded-lg flex-shrink-0 flex items-center justify-center surface-sub">
+              <div id="bottomAvatar" class="w-7 h-7 rounded-lg flex-shrink-0 flex items-center justify-center surface-sub overflow-hidden">
                 <span class="w-3 h-3 rounded-full bg-white border border-neutral-400"></span>
               </div>
               <div class="min-w-0">
                 <div class="flex items-center gap-2">
                   <span id="bottomName" class="text-sm font-medium truncate">You</span>
+                  <span id="bottomEloBadge" class="hidden text-[10px] font-mono-clock px-1.5 py-0.2 rounded surface-sub" style="color: var(--text-secondary);"></span>
                   <span id="bottomTurnBadge" class="hidden text-[10px] font-semibold px-1.5 py-0.5 rounded"
                         style="background-color: var(--accent); color: var(--accent-text);">TURN</span>
                 </div>
@@ -726,7 +782,7 @@
           </div>
         </div>
 
-        <!-- Right Sidebar: Game Info, Spectator Banner, Controls & Move History -->
+        <!-- Right Sidebar: Game Info, Spectator Banner, Controls & Interactive Move History -->
         <div class="w-full max-w-[520px] lg:w-72 surface-card rounded-2xl p-4 flex flex-col justify-between space-y-4">
           <div class="space-y-3">
             <!-- Mode / Spectator Status Banner -->
@@ -748,9 +804,17 @@
               White to move
             </div>
 
-            <!-- Move History List -->
+            <!-- Interactive Move History List -->
             <div>
-              <div class="text-[11px] font-medium mb-1.5" style="color: var(--text-secondary);">Moves</div>
+              <div class="flex items-center justify-between mb-1.5">
+                <span class="text-[11px] font-medium" style="color: var(--text-secondary);">Moves (click to inspect)</span>
+                <div class="flex items-center gap-1">
+                  <button type="button" onclick="stepMoveHistory('start')" title="Starting position" class="btn-secondary px-1.5 py-0.5 rounded text-[10px] font-mono-code">|&lt;</button>
+                  <button type="button" onclick="stepMoveHistory('prev')" title="Previous move" class="btn-secondary px-1.5 py-0.5 rounded text-[10px] font-mono-code">&lt;</button>
+                  <button type="button" onclick="stepMoveHistory('next')" title="Next move" class="btn-secondary px-1.5 py-0.5 rounded text-[10px] font-mono-code">&gt;</button>
+                  <button type="button" onclick="stepMoveHistory('live')" title="Latest position" class="btn-secondary px-1.5 py-0.5 rounded text-[10px] font-mono-code">&gt;|</button>
+                </div>
+              </div>
               <div id="moveHistoryBox" class="h-44 lg:h-64 overflow-y-auto rounded-xl p-2 space-y-0.5 text-xs font-mono-clock surface-sub">
                 <div class="text-center py-6 opacity-50">No moves yet</div>
               </div>
@@ -844,33 +908,98 @@
     </div>
   </div>
 
-  <!-- Optional Account Sign-In Modal (Google + Email) -->
+  <!-- Account Modal: Sign In (when signed out) OR Profile Settings & Match History (when signed in) -->
   <div id="authModal" class="modal-backdrop hidden fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
-    <div class="modal-box surface-card rounded-2xl p-5 max-w-sm w-full space-y-4">
+    <div class="modal-box surface-card rounded-2xl p-5 max-w-md w-full space-y-4 max-h-[90vh] overflow-y-auto">
       <div class="flex items-center justify-between border-b pb-3" style="border-color: var(--border-color);">
         <div>
-          <h3 class="font-semibold text-base">Account</h3>
-          <p class="text-[11px]" style="color: var(--text-secondary);">Optional — play freely as guest or sign in</p>
+          <h3 id="authModalTitle" class="font-semibold text-base">Account</h3>
+          <p id="authModalSubtitle" class="text-[11px]" style="color: var(--text-secondary);">Optional — play freely as guest or sign in</p>
         </div>
         <button onclick="closeAuthModal()" class="text-xs font-medium px-2.5 py-1 rounded-md surface-sub hover:opacity-80">Close</button>
       </div>
 
-      <!-- Signed-In Profile View -->
+      <!-- SIGNED-IN VIEW: TABS FOR PROFILE SETTINGS & MATCH HISTORY -->
       <div id="authSignedInBox" class="hidden space-y-4">
-        <div class="p-3.5 rounded-xl surface-sub flex items-center gap-3">
-          <img id="authProfileImg" class="hidden w-10 h-10 rounded-full object-cover border" style="border-color: var(--border-color);" alt="" />
-          <div id="authProfileInitials" class="w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm border" style="background-color: var(--bg-secondary); border-color: var(--border-color);">U</div>
-          <div class="min-w-0 flex-1">
-            <div id="authProfileName" class="text-sm font-semibold truncate">Player</div>
-            <div id="authProfileEmail" class="text-xs truncate" style="color: var(--text-secondary);">player@example.com</div>
+        <!-- Profile Header Card with ELO & Stats -->
+        <div class="p-3.5 rounded-xl surface-sub flex items-center justify-between gap-3">
+          <div class="flex items-center gap-3 min-w-0">
+            <img id="authProfileImg" class="hidden w-12 h-12 rounded-full object-cover border flex-shrink-0" style="border-color: var(--border-color);" alt="" />
+            <div id="authProfileInitials" class="w-12 h-12 rounded-full flex items-center justify-center font-bold text-base border flex-shrink-0" style="background-color: var(--bg-secondary); border-color: var(--border-color);">U</div>
+            <div class="min-w-0">
+              <div id="authProfileName" class="text-sm font-bold truncate">Player</div>
+              <div id="authProfileEmail" class="text-[11px] truncate" style="color: var(--text-secondary);">player@example.com</div>
+              <div id="authProfileRecord" class="text-[11px] font-mono-clock mt-0.5" style="color: var(--text-secondary);">0W · 0L · 0D</div>
+            </div>
+          </div>
+          <div class="text-right flex-shrink-0 px-2.5 py-1.5 rounded-xl border" style="background-color: var(--bg-secondary); border-color: var(--border-color);">
+            <span id="authProfileElo" class="text-lg font-bold font-mono-clock text-emerald-400 block leading-none">800</span>
+            <span class="text-[10px] font-mono-clock uppercase" style="color: var(--text-secondary);">ELO</span>
           </div>
         </div>
-        <button onclick="handleSignOut()" class="w-full py-2.5 rounded-xl text-xs font-semibold bg-red-500/10 text-red-400 border border-red-500/25 hover:bg-red-500/20">
-          Sign Out
-        </button>
+
+        <!-- Tabs: Profile Settings | Match History -->
+        <div class="grid grid-cols-2 gap-1.5 p-1 rounded-xl surface-sub">
+          <button type="button" id="tabProfileSettings" onclick="switchAccountTab('settings')" class="py-2 rounded-lg text-xs font-semibold btn-primary">
+            Profile Settings
+          </button>
+          <button type="button" id="tabMatchHistory" onclick="switchAccountTab('history')" class="py-2 rounded-lg text-xs font-medium" style="color: var(--text-secondary);">
+            Match History
+          </button>
+        </div>
+
+        <!-- TAB 1: PROFILE SETTINGS (Edit Name, Avatar Upload / Preset / URL, Sign Out) -->
+        <div id="panelProfileSettings" class="space-y-3">
+          <div class="space-y-1.5">
+            <label class="block text-xs font-medium" style="color: var(--text-secondary);">Display Name</label>
+            <input id="editDisplayNameInput" type="text" maxlength="24" placeholder="Your chess nickname"
+              class="w-full px-3 py-2.5 rounded-xl text-xs focus:outline-none surface-sub"
+              style="color: var(--text-primary);" />
+          </div>
+
+          <div class="space-y-2">
+            <div class="flex items-center justify-between">
+              <label class="text-xs font-medium" style="color: var(--text-secondary);">Profile Picture</label>
+              <label class="btn-secondary px-2.5 py-1 rounded-lg text-[11px] font-medium cursor-pointer">
+                Upload Image
+                <input id="avatarFileInput" type="file" accept="image/*" class="hidden" onchange="handleAvatarFileUpload(event)" />
+              </label>
+            </div>
+            <input id="editAvatarUrlInput" type="url" placeholder="Or paste image URL (https://...)"
+              class="w-full px-3 py-2 rounded-xl text-xs focus:outline-none surface-sub"
+              style="color: var(--text-primary);" />
+
+            <!-- Quick Chess Emblem Avatars -->
+            <div class="flex items-center gap-2 pt-1">
+              <span class="text-[11px]" style="color: var(--text-secondary);">Quick avatars:</span>
+              <button type="button" onclick="selectPresetAvatar('wk')" class="w-7 h-7 rounded-full surface-sub flex items-center justify-center p-1 hover:opacity-80" title="White King">♔</button>
+              <button type="button" onclick="selectPresetAvatar('bk')" class="w-7 h-7 rounded-full surface-sub flex items-center justify-center p-1 hover:opacity-80" title="Black King">♚</button>
+              <button type="button" onclick="selectPresetAvatar('wn')" class="w-7 h-7 rounded-full surface-sub flex items-center justify-center p-1 hover:opacity-80" title="Knight">♞</button>
+              <button type="button" onclick="selectPresetAvatar('wq')" class="w-7 h-7 rounded-full surface-sub flex items-center justify-center p-1 hover:opacity-80" title="Queen">♛</button>
+              <button type="button" onclick="selectPresetAvatar('clear')" class="text-[11px] underline ml-auto" style="color: var(--text-secondary);">Reset</button>
+            </div>
+          </div>
+
+          <button type="button" onclick="saveProfileChanges()" class="btn-primary w-full py-2.5 rounded-xl text-xs font-semibold">
+            Save Profile Changes
+          </button>
+
+          <div class="pt-2 border-t" style="border-color: var(--border-color);">
+            <button type="button" onclick="handleSignOut()" class="w-full py-2.5 rounded-xl text-xs font-semibold bg-red-500/10 text-red-400 border border-red-500/25 hover:bg-red-500/20">
+              Sign Out
+            </button>
+          </div>
+        </div>
+
+        <!-- TAB 2: MATCH HISTORY -->
+        <div id="panelMatchHistory" class="hidden space-y-2">
+          <div id="matchHistoryList" class="max-h-64 overflow-y-auto space-y-2 pr-0.5">
+            <div class="text-center py-6 text-xs" style="color: var(--text-secondary);">No matches played yet.</div>
+          </div>
+        </div>
       </div>
 
-      <!-- Sign-In / Sign-Up Form View -->
+      <!-- SIGNED-OUT VIEW: GOOGLE & EMAIL SIGN IN -->
       <div id="authSignedOutBox" class="space-y-3.5">
         <button id="btnGoogleSignIn" type="button" onclick="handleGoogleSignIn()"
           class="btn-secondary w-full py-2.5 px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-2.5">
@@ -921,9 +1050,12 @@
   <!-- Game Over Modal -->
   <div id="gameOverModal" class="modal-backdrop hidden fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4">
     <div class="modal-box surface-card rounded-2xl p-6 max-w-sm w-full text-center space-y-4">
-      <div class="space-y-1">
+      <div class="space-y-1.5">
         <h3 id="gameOverTitle" class="text-lg font-semibold">Checkmate</h3>
         <p id="gameOverDesc" class="text-xs" style="color: var(--text-secondary);">White wins the game.</p>
+        <div id="gameOverEloDelta" class="hidden inline-block mt-1 px-2.5 py-1 rounded-lg text-xs font-mono-clock font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+          ELO: 800 (+16)
+        </div>
       </div>
       <div class="flex gap-2 pt-2">
         <button onclick="closeGameOverModal()" class="btn-secondary flex-1 py-2.5 rounded-xl text-xs font-medium">View Board</button>
@@ -978,7 +1110,7 @@
     class ChillAudioEngine {
       constructor() {
         this.ctx = null;
-        this.isPlaying = true; // Default ON
+        this.isPlaying = true;
         this.isRunningLoop = false;
         this.masterGain = null;
         this.compressor = null;
@@ -988,26 +1120,10 @@
         this.stepMs = 210;
 
         this.progression = [
-          {
-            root: 87.31,
-            chords: [174.61, 220.00, 261.63, 329.63, 392.00],
-            scale: [523.25, 587.33, 659.25, 783.99, 880.00]
-          },
-          {
-            root: 82.41,
-            chords: [164.81, 196.00, 246.94, 293.66, 392.00],
-            scale: [493.88, 587.33, 659.25, 783.99, 987.77]
-          },
-          {
-            root: 73.42,
-            chords: [146.83, 174.61, 220.00, 261.63, 329.63],
-            scale: [523.25, 587.33, 659.25, 698.46, 880.00]
-          },
-          {
-            root: 65.41,
-            chords: [130.81, 196.00, 246.94, 293.66, 329.63],
-            scale: [493.88, 523.25, 587.33, 659.25, 783.99]
-          }
+          { root: 87.31, chords: [174.61, 220.00, 261.63, 329.63, 392.00], scale: [523.25, 587.33, 659.25, 783.99, 880.00] },
+          { root: 82.41, chords: [164.81, 196.00, 246.94, 293.66, 392.00], scale: [493.88, 587.33, 659.25, 783.99, 987.77] },
+          { root: 73.42, chords: [146.83, 174.61, 220.00, 261.63, 329.63], scale: [523.25, 587.33, 659.25, 698.46, 880.00] },
+          { root: 65.41, chords: [130.81, 196.00, 246.94, 293.66, 329.63], scale: [493.88, 523.25, 587.33, 659.25, 783.99] }
         ];
       }
 
@@ -1037,35 +1153,29 @@
       playWarmPadChord(freqs, duration = 3.2) {
         if (!this.ctx || !this.isPlaying || this.ctx.state !== 'running') return;
         const now = this.ctx.currentTime;
-
         freqs.forEach((freq, idx) => {
           const osc1 = this.ctx.createOscillator();
           const osc2 = this.ctx.createOscillator();
           const noteGain = this.ctx.createGain();
           const lpFilter = this.ctx.createBiquadFilter();
-
           osc1.type = 'sine';
           osc2.type = 'sine';
           osc1.frequency.setValueAtTime(freq, now);
           osc2.frequency.setValueAtTime(freq, now);
           osc1.detune.setValueAtTime(-4, now);
           osc2.detune.setValueAtTime(4, now);
-
           lpFilter.type = 'lowpass';
           lpFilter.frequency.setValueAtTime(750, now);
           lpFilter.frequency.exponentialRampToValueAtTime(340, now + duration);
-
           const onset = now + idx * 0.045;
           noteGain.gain.setValueAtTime(0.0001, onset);
           noteGain.gain.linearRampToValueAtTime(0.036, onset + 0.28);
           noteGain.gain.setValueAtTime(0.032, onset + duration * 0.55);
           noteGain.gain.exponentialRampToValueAtTime(0.0001, onset + duration);
-
           osc1.connect(lpFilter);
           osc2.connect(lpFilter);
           lpFilter.connect(noteGain);
           noteGain.connect(this.masterGain);
-
           osc1.start(onset);
           osc2.start(onset);
           osc1.stop(onset + duration + 0.08);
@@ -1079,21 +1189,16 @@
         const osc = this.ctx.createOscillator();
         const gain = this.ctx.createGain();
         const filter = this.ctx.createBiquadFilter();
-
         osc.type = 'sine';
         osc.frequency.setValueAtTime(freq, now);
-
         filter.type = 'lowpass';
         filter.frequency.setValueAtTime(180, now);
-
         gain.gain.setValueAtTime(0.0001, now);
         gain.gain.linearRampToValueAtTime(0.15, now + 0.09);
         gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
-
         osc.connect(filter);
         filter.connect(gain);
         gain.connect(this.masterGain);
-
         osc.start(now);
         osc.stop(now + duration + 0.08);
       }
@@ -1104,22 +1209,17 @@
         const osc = this.ctx.createOscillator();
         const gain = this.ctx.createGain();
         const filter = this.ctx.createBiquadFilter();
-
         osc.type = 'sine';
         osc.frequency.setValueAtTime(freq, now);
-
         filter.type = 'lowpass';
         filter.frequency.setValueAtTime(1100, now);
         filter.frequency.exponentialRampToValueAtTime(420, now + 1.2);
-
         gain.gain.setValueAtTime(0.0001, now);
         gain.gain.linearRampToValueAtTime(0.028, now + 0.05);
         gain.gain.exponentialRampToValueAtTime(0.0001, now + 1.3);
-
         osc.connect(filter);
         filter.connect(gain);
         gain.connect(this.masterGain);
-
         osc.start(now);
         osc.stop(now + 1.35);
       }
@@ -1129,15 +1229,12 @@
         const now = this.ctx.currentTime;
         const osc = this.ctx.createOscillator();
         const gain = this.ctx.createGain();
-
         osc.type = 'sine';
         osc.frequency.setValueAtTime(92, now);
         osc.frequency.exponentialRampToValueAtTime(46, now + 0.16);
-
         gain.gain.setValueAtTime(0.0001, now);
         gain.gain.linearRampToValueAtTime(0.11, now + 0.015);
         gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.22);
-
         osc.connect(gain);
         gain.connect(this.masterGain);
         osc.start(now);
@@ -1154,19 +1251,15 @@
           const env = Math.sin((Math.PI * i) / len);
           data[i] = (Math.random() * 2 - 1) * env;
         }
-
         const src = this.ctx.createBufferSource();
         src.buffer = buf;
-
         const bp = this.ctx.createBiquadFilter();
         bp.type = 'bandpass';
         bp.frequency.value = 3200;
         bp.Q.value = 1.4;
-
         const gain = this.ctx.createGain();
         gain.gain.setValueAtTime(0.018, now);
         gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.085);
-
         src.connect(bp);
         bp.connect(gain);
         gain.connect(this.masterGain);
@@ -1175,53 +1268,34 @@
 
       tickSequencer() {
         if (!this.isPlaying || !this.ctx || this.ctx.state !== 'running') return;
-
         const barIndex = Math.floor(this.step / 16) % this.progression.length;
         const barStep = this.step % 16;
         const currentBar = this.progression[barIndex];
 
-        if (barStep === 0) {
-          this.playWarmPadChord(currentBar.chords, 2.6);
-        } else if (barStep === 10) {
-          this.playWarmPadChord(currentBar.chords.slice(1), 1.5);
-        }
+        if (barStep === 0) this.playWarmPadChord(currentBar.chords, 2.6);
+        else if (barStep === 10) this.playWarmPadChord(currentBar.chords.slice(1), 1.5);
 
-        if (barStep === 0) {
-          this.playSmoothBass(currentBar.root, 1.5);
-        } else if (barStep === 7) {
-          this.playSmoothBass(currentBar.root * 1.5, 0.7);
-        } else if (barStep === 10) {
-          this.playSmoothBass(currentBar.root, 1.1);
-        }
+        if (barStep === 0) this.playSmoothBass(currentBar.root, 1.5);
+        else if (barStep === 7) this.playSmoothBass(currentBar.root * 1.5, 0.7);
+        else if (barStep === 10) this.playSmoothBass(currentBar.root, 1.1);
 
-        if (barStep === 0 || barStep === 10) {
-          this.playMellowPulse();
-        }
-        if (barStep === 4 || barStep === 12) {
-          this.playSoftBrush();
-        }
+        if (barStep === 0 || barStep === 10) this.playMellowPulse();
+        if (barStep === 4 || barStep === 12) this.playSoftBrush();
 
         const melodySteps = [2, 6, 9, 14];
         if (melodySteps.includes(barStep) && Math.random() < 0.55) {
           const note = currentBar.scale[Math.floor(Math.random() * currentBar.scale.length)];
           this.playBellPluck(note);
         }
-
         this.step = (this.step + 1) % (this.progression.length * 16);
       }
 
       async tryStart() {
         this.initAudioNodes();
         if (this.ctx.state === 'suspended') {
-          try {
-            await this.ctx.resume();
-          } catch (e) {
-            return false;
-          }
+          try { await this.ctx.resume(); } catch (e) { return false; }
         }
-        if (this.ctx.state !== 'running' || !this.isPlaying) {
-          return false;
-        }
+        if (this.ctx.state !== 'running' || !this.isPlaying) return false;
 
         const now = this.ctx.currentTime;
         this.masterGain.gain.cancelScheduledValues(now);
@@ -1378,7 +1452,7 @@
       selectedSquare: null,
       legalMoves: [],
       lastMove: null,
-      pendingMove: null, // { from, to, promotion? } when confirmMoveEnabled is true
+      pendingMove: null,
       confirmMoveEnabled: localStorage.getItem('chessing_confirm_moves') === 'true',
       localAutoFlipEnabled: localStorage.getItem('chessing_local_autoflip') !== 'false',
       timeLimit: 600,
@@ -1386,15 +1460,29 @@
       clockInterval: null,
       gameOver: false,
 
+      // Interactive Move History Inspection (-1 = Live board, 0 = start, 1..N = ply index)
+      viewPly: -1,
+      moveSnapshots: [], // [{ fen, lastMove, san }]
+      matchRecorded: false,
+
       // Bot Config & State
       botElo: 1200,
       botColorChoice: 'w',
       botTimeChoice: 600,
       botThinkingTimer: null,
 
-      // Optional User Account State
+      // Optional User Account & Profile State (ELO, Name, Avatar, Match History)
       currentUser: null,
-      authMode: 'signin', // 'signin' | 'signup'
+      userProfile: {
+        displayName: '',
+        photoURL: '',
+        elo: 800,
+        wins: 0,
+        losses: 0,
+        draws: 0,
+        matches: [] // [{ id, opponent, opponentElo, result, eloChange, newElo, mode, date }]
+      },
+      authMode: 'signin',
 
       setupColorChoice: 'w',
       setupTimeChoice: 600,
@@ -1405,6 +1493,8 @@
       activeTopic: null,
       roomCode: null,
       guestId: null,
+      opponentName: 'Opponent',
+      opponentElo: null,
       spectatorIds: new Set(),
       heartbeatTimer: null,
       joinRetryTimer: null,
@@ -1412,66 +1502,326 @@
     };
 
     // =========================================================================
-    // 4B. OPTIONAL FIREBASE AUTHENTICATION (GOOGLE + EMAIL)
+    // 4B. OPTIONAL FIREBASE AUTH + PROFILE (ELO, AVATAR, NAME, MATCH HISTORY)
     // =========================================================================
     let firebaseAuthInstance = null;
+    let firebaseDbInstance = null;
+
+    function getDefaultProfileForUser(user) {
+      return {
+        displayName: user?.displayName || (user?.email ? user.email.split('@')[0] : 'Player'),
+        photoURL: user?.photoURL || '',
+        elo: 800,
+        wins: 0,
+        losses: 0,
+        draws: 0,
+        matches: []
+      };
+    }
+
+    function getLocalProfileStorageKey(uid) {
+      return `chessing_profile_${uid}`;
+    }
+
+    async function loadUserProfile(user) {
+      if (!user) return;
+      const fallback = getDefaultProfileForUser(user);
+      let loaded = null;
+
+      try {
+        const rawLocal = localStorage.getItem(getLocalProfileStorageKey(user.uid));
+        if (rawLocal) loaded = JSON.parse(rawLocal);
+      } catch (e) {}
+
+      if (firebaseDbInstance && window.__FirebaseSDK) {
+        try {
+          const { doc, getDoc } = window.__FirebaseSDK;
+          const appId = typeof __app_id !== 'undefined' ? __app_id : 'chessing-ekkman';
+          const snap = await getDoc(doc(firebaseDbInstance, 'artifacts', appId, 'users', user.uid, 'profile', 'data'));
+          if (snap.exists()) {
+            loaded = { ...fallback, ...snap.data() };
+          }
+        } catch (e) {}
+      }
+
+      state.userProfile = {
+        ...fallback,
+        ...(loaded || {}),
+        matches: Array.isArray(loaded?.matches) ? loaded.matches : []
+      };
+      if (!state.userProfile.displayName) {
+        state.userProfile.displayName = fallback.displayName;
+      }
+      await persistUserProfile();
+      updateAccountUI();
+    }
+
+    async function persistUserProfile() {
+      if (!state.currentUser) return;
+      const uid = state.currentUser.uid;
+      try {
+        localStorage.setItem(getLocalProfileStorageKey(uid), JSON.stringify(state.userProfile));
+      } catch (e) {}
+
+      if (firebaseDbInstance && window.__FirebaseSDK) {
+        try {
+          const { doc, setDoc } = window.__FirebaseSDK;
+          const appId = typeof __app_id !== 'undefined' ? __app_id : 'chessing-ekkman';
+          await setDoc(doc(firebaseDbInstance, 'artifacts', appId, 'users', uid, 'profile', 'data'), state.userProfile, { merge: true });
+        } catch (e) {}
+      }
+    }
 
     function getPlayerDisplayName() {
       if (!state.currentUser) return 'You';
-      if (state.currentUser.displayName) return state.currentUser.displayName;
-      if (state.currentUser.email) return state.currentUser.email.split('@')[0];
-      return 'You';
+      return state.userProfile.displayName || state.currentUser.displayName || 'You';
+    }
+
+    function computeEloDelta(playerElo, opponentElo, outcomeScore) {
+      // outcomeScore: 1 = Win, 0.5 = Draw, 0 = Loss
+      const kFactor = 32;
+      const expected = 1 / (1 + Math.pow(10, (opponentElo - playerElo) / 400));
+      return Math.round(kFactor * (outcomeScore - expected));
+    }
+
+    async function recordCompletedMatch(outcome, opponentLabel, opponentRating, modeLabel) {
+      if (!state.currentUser || state.matchRecorded) return;
+      if (state.mode === 'local' || state.mode === 'spectator') return;
+
+      state.matchRecorded = true;
+      const score = outcome === 'win' ? 1 : outcome === 'draw' ? 0.5 : 0;
+      const oppElo = typeof opponentRating === 'number' ? opponentRating : 800;
+      const delta = computeEloDelta(state.userProfile.elo, oppElo, score);
+      const newElo = Math.max(100, state.userProfile.elo + delta);
+
+      state.userProfile.elo = newElo;
+      if (outcome === 'win') state.userProfile.wins = (state.userProfile.wins || 0) + 1;
+      else if (outcome === 'loss') state.userProfile.losses = (state.userProfile.losses || 0) + 1;
+      else state.userProfile.draws = (state.userProfile.draws || 0) + 1;
+
+      const matchRecord = {
+        id: 'm_' + Date.now(),
+        opponent: opponentLabel,
+        opponentElo: oppElo,
+        result: outcome, // 'win' | 'loss' | 'draw'
+        eloChange: delta,
+        newElo,
+        mode: modeLabel,
+        date: new Date().toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })
+      };
+
+      state.userProfile.matches = [matchRecord, ...(state.userProfile.matches || [])].slice(0, 40);
+      await persistUserProfile();
+      updateAccountUI();
+
+      const eloPill = document.getElementById('gameOverEloDelta');
+      if (eloPill) {
+        const sign = delta >= 0 ? `+${delta}` : `${delta}`;
+        eloPill.textContent = `ELO: ${newElo} (${sign})`;
+        eloPill.classList.remove('hidden');
+        if (delta < 0) {
+          eloPill.className = 'inline-block mt-1 px-2.5 py-1 rounded-lg text-xs font-mono-clock font-semibold bg-red-500/15 text-red-400 border border-red-500/30';
+        } else {
+          eloPill.className = 'inline-block mt-1 px-2.5 py-1 rounded-lg text-xs font-mono-clock font-semibold bg-emerald-500/15 text-emerald-400 border border-emerald-500/30';
+        }
+      }
     }
 
     function updateAccountUI() {
-      const headerLabel = document.getElementById('headerUserLabel');
-      const headerAvatar = document.getElementById('headerUserAvatar');
-      const headerIcon = document.getElementById('headerUserIcon');
-      const signedInBox = document.getElementById('authSignedInBox');
-      const signedOutBox = document.getElementById('authSignedOutBox');
+      const signInBtn = document.getElementById('signInHeaderBtn');
+      const avatarBtn = document.getElementById('profileAvatarBtn');
+      const headerAvatarImg = document.getElementById('headerAvatarImg');
+      const headerAvatarInitials = document.getElementById('headerAvatarInitials');
+      const lobbyEloBadge = document.getElementById('lobbyUserEloBadge');
 
       if (state.currentUser) {
+        // Hide Sign In button and show ONLY the user's profile picture circle
+        signInBtn.classList.add('hidden');
+        avatarBtn.classList.remove('hidden');
+
         const name = getPlayerDisplayName();
-        headerLabel.textContent = name;
-        if (state.currentUser.photoURL) {
-          headerAvatar.src = state.currentUser.photoURL;
-          headerAvatar.classList.remove('hidden');
-          headerIcon.classList.add('hidden');
+        const photo = state.userProfile.photoURL;
+        if (photo) {
+          headerAvatarImg.src = photo;
+          headerAvatarImg.classList.remove('hidden');
+          headerAvatarInitials.classList.add('hidden');
         } else {
-          headerAvatar.classList.add('hidden');
-          headerIcon.classList.remove('hidden');
+          headerAvatarImg.classList.add('hidden');
+          headerAvatarInitials.classList.remove('hidden');
+          headerAvatarInitials.textContent = name.charAt(0).toUpperCase();
         }
 
-        if (signedInBox && signedOutBox) {
-          signedInBox.classList.remove('hidden');
-          signedOutBox.classList.add('hidden');
-          document.getElementById('authProfileName').textContent = name;
-          document.getElementById('authProfileEmail').textContent = state.currentUser.email || 'Google Account';
-          const profImg = document.getElementById('authProfileImg');
-          const profInit = document.getElementById('authProfileInitials');
-          if (state.currentUser.photoURL) {
-            profImg.src = state.currentUser.photoURL;
-            profImg.classList.remove('hidden');
-            profInit.classList.add('hidden');
-          } else {
-            profImg.classList.add('hidden');
-            profInit.classList.remove('hidden');
-            profInit.textContent = name.charAt(0).toUpperCase();
-          }
+        if (lobbyEloBadge) {
+          lobbyEloBadge.textContent = `${state.userProfile.elo} ELO`;
+          lobbyEloBadge.classList.remove('hidden');
         }
+
+        // Sync Modal Profile View
+        document.getElementById('authModalTitle').textContent = 'Your Profile';
+        document.getElementById('authModalSubtitle').textContent = 'Customize profile & view your match history';
+        document.getElementById('authSignedInBox').classList.remove('hidden');
+        document.getElementById('authSignedOutBox').classList.add('hidden');
+
+        document.getElementById('authProfileName').textContent = name;
+        document.getElementById('authProfileEmail').textContent = state.currentUser.email || 'Google Account';
+        document.getElementById('authProfileElo').textContent = state.userProfile.elo;
+        document.getElementById('authProfileRecord').textContent =
+          `${state.userProfile.wins || 0}W · ${state.userProfile.losses || 0}L · ${state.userProfile.draws || 0}D`;
+
+        const profImg = document.getElementById('authProfileImg');
+        const profInit = document.getElementById('authProfileInitials');
+        if (photo) {
+          profImg.src = photo;
+          profImg.classList.remove('hidden');
+          profInit.classList.add('hidden');
+        } else {
+          profImg.classList.add('hidden');
+          profInit.classList.remove('hidden');
+          profInit.textContent = name.charAt(0).toUpperCase();
+        }
+
+        renderUserMatchHistoryList();
       } else {
-        headerLabel.textContent = 'Sign In';
-        headerAvatar.classList.add('hidden');
-        headerIcon.classList.remove('hidden');
-        if (signedInBox && signedOutBox) {
-          signedInBox.classList.add('hidden');
-          signedOutBox.classList.remove('hidden');
-        }
+        signInBtn.classList.remove('hidden');
+        avatarBtn.classList.add('hidden');
+        if (lobbyEloBadge) lobbyEloBadge.classList.add('hidden');
+
+        document.getElementById('authModalTitle').textContent = 'Account';
+        document.getElementById('authModalSubtitle').textContent = 'Optional — play freely as guest or sign in';
+        document.getElementById('authSignedInBox').classList.add('hidden');
+        document.getElementById('authSignedOutBox').classList.remove('hidden');
       }
 
       if (state.mode !== 'lobby') {
         updatePlayerLabels();
       }
+    }
+
+    function renderUserMatchHistoryList() {
+      const listEl = document.getElementById('matchHistoryList');
+      if (!listEl) return;
+      const matches = state.userProfile.matches || [];
+      if (!matches.length) {
+        listEl.innerHTML = `<div class="text-center py-6 text-xs" style="color: var(--text-secondary);">No rated matches played yet. Play vs Bot or Online to track your ELO!</div>`;
+        return;
+      }
+
+      listEl.innerHTML = matches.map(m => {
+        const isWin = m.result === 'win';
+        const isLoss = m.result === 'loss';
+        const badgeClass = isWin
+          ? 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30'
+          : isLoss
+            ? 'bg-red-500/15 text-red-400 border-red-500/30'
+            : 'bg-neutral-500/15 text-neutral-300 border-neutral-500/30';
+        const resultLabel = isWin ? 'WIN' : isLoss ? 'LOSS' : 'DRAW';
+        const deltaStr = m.eloChange >= 0 ? `+${m.eloChange}` : `${m.eloChange}`;
+        return `
+          <div class="p-3 rounded-xl surface-sub flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <div class="flex items-center gap-2">
+                <span class="text-[10px] font-mono-clock font-bold px-1.5 py-0.5 rounded border ${badgeClass}">${resultLabel}</span>
+                <span class="text-xs font-semibold truncate">vs ${m.opponent}</span>
+              </div>
+              <div class="text-[11px] mt-1" style="color: var(--text-secondary);">
+                ${m.mode} · ${m.date}
+              </div>
+            </div>
+            <div class="text-right flex-shrink-0 font-mono-clock">
+              <div class="text-xs font-bold ${m.eloChange >= 0 ? 'text-emerald-400' : 'text-red-400'}">${deltaStr}</div>
+              <div class="text-[10px]" style="color: var(--text-secondary);">${m.newElo} ELO</div>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+
+    function switchAccountTab(tab) {
+      const isSettings = tab === 'settings';
+      const tabSetBtn = document.getElementById('tabProfileSettings');
+      const tabHistBtn = document.getElementById('tabMatchHistory');
+      const panelSet = document.getElementById('panelProfileSettings');
+      const panelHist = document.getElementById('panelMatchHistory');
+
+      if (isSettings) {
+        tabSetBtn.className = 'py-2 rounded-lg text-xs font-semibold btn-primary';
+        tabHistBtn.className = 'py-2 rounded-lg text-xs font-medium';
+        tabHistBtn.style.color = 'var(--text-secondary)';
+        panelSet.classList.remove('hidden');
+        panelHist.classList.add('hidden');
+      } else {
+        tabHistBtn.className = 'py-2 rounded-lg text-xs font-semibold btn-primary';
+        tabSetBtn.className = 'py-2 rounded-lg text-xs font-medium';
+        tabSetBtn.style.color = 'var(--text-secondary)';
+        panelHist.classList.remove('hidden');
+        panelSet.classList.add('hidden');
+        renderUserMatchHistoryList();
+      }
+    }
+
+    function selectPresetAvatar(key) {
+      const urlInput = document.getElementById('editAvatarUrlInput');
+      if (key === 'clear') {
+        urlInput.value = '';
+        return;
+      }
+      const svgMap = {
+        wk: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#181b22"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" font-size="38" fill="#ffffff">♔</text></svg>`,
+        bk: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#eae6df"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" font-size="38" fill="#121316">♚</text></svg>`,
+        wn: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#1e293b"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" font-size="38" fill="#38bdf8">♞</text></svg>`,
+        wq: `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#27272a"/><text x="50%" y="54%" dominant-baseline="middle" text-anchor="middle" font-size="38" fill="#fbbf24">♛</text></svg>`
+      };
+      if (svgMap[key]) {
+        urlInput.value = 'data:image/svg+xml;utf8,' + encodeURIComponent(svgMap[key]);
+      }
+    }
+
+    function handleAvatarFileUpload(event) {
+      const file = event.target.files && event.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onload = () => {
+          // Resize avatar smoothly to 160x160 so it stores cleanly in profile
+          const canvas = document.createElement('canvas');
+          canvas.width = 160;
+          canvas.height = 160;
+          const ctx = canvas.getContext('2d');
+          const minSide = Math.min(img.width, img.height);
+          const sx = (img.width - minSide) / 2;
+          const sy = (img.height - minSide) / 2;
+          ctx.drawImage(img, sx, sy, minSide, minSide, 0, 0, 160, 160);
+          document.getElementById('editAvatarUrlInput').value = canvas.toDataURL('image/jpeg', 0.85);
+        };
+        img.src = e.target.result;
+      };
+      reader.readAsDataURL(file);
+    }
+
+    async function saveProfileChanges() {
+      if (!state.currentUser) return;
+      const newName = document.getElementById('editDisplayNameInput').value.trim();
+      const newPhoto = document.getElementById('editAvatarUrlInput').value.trim();
+
+      if (newName) {
+        state.userProfile.displayName = newName;
+      }
+      state.userProfile.photoURL = newPhoto;
+
+      if (window.__FirebaseSDK && firebaseAuthInstance && firebaseAuthInstance.currentUser) {
+        try {
+          await window.__FirebaseSDK.updateProfile(firebaseAuthInstance.currentUser, {
+            displayName: state.userProfile.displayName,
+            photoURL: newPhoto.startsWith('http') ? newPhoto : firebaseAuthInstance.currentUser.photoURL
+          });
+        } catch (e) {}
+      }
+
+      await persistUserProfile();
+      updateAccountUI();
+      showToast('Profile saved!');
+      closeAuthModal();
     }
 
     function initFirebaseAuth() {
@@ -1488,11 +1838,16 @@
 
         const app = sdk.initializeApp(fbConfig);
         firebaseAuthInstance = sdk.getAuth(app);
+        firebaseDbInstance = sdk.getFirestore(app);
 
         sdk.getRedirectResult(firebaseAuthInstance).catch(() => {});
-        sdk.onAuthStateChanged(firebaseAuthInstance, (user) => {
+        sdk.onAuthStateChanged(firebaseAuthInstance, async (user) => {
           state.currentUser = user || null;
-          updateAccountUI();
+          if (user) {
+            await loadUserProfile(user);
+          } else {
+            updateAccountUI();
+          }
         });
       } catch (e) {
         console.warn('Auth init skipped:', e);
@@ -1505,8 +1860,13 @@
       window.addEventListener('firebase-sdk-ready', initFirebaseAuth);
     }
 
-    function openAuthModal() {
+    function openAuthModal(initialTab = 'settings') {
       document.getElementById('authErrorBox').classList.add('hidden');
+      if (state.currentUser) {
+        document.getElementById('editDisplayNameInput').value = state.userProfile.displayName || '';
+        document.getElementById('editAvatarUrlInput').value = state.userProfile.photoURL || '';
+        switchAccountTab(initialTab === 'history' ? 'history' : 'settings');
+      }
       updateAccountUI();
       document.getElementById('authModal').classList.remove('hidden');
     }
@@ -1585,7 +1945,7 @@
           if (displayName && cred.user) {
             await sdk.updateProfile(cred.user, { displayName });
             state.currentUser = firebaseAuthInstance.currentUser;
-            updateAccountUI();
+            await loadUserProfile(state.currentUser);
           }
           showToast('Account created! Welcome, ' + getPlayerDisplayName());
         } else {
@@ -1613,7 +1973,7 @@
     }
 
     // =========================================================================
-    // 5. PERSISTENT GLOBAL SECURE WEBSOCKET RELAY (WORKS ON ANY WIFI / MOBILE)
+    // 5. PERSISTENT GLOBAL SECURE WEBSOCKET RELAY
     // =========================================================================
     const BROKERS = [
       'wss://broker.hivemq.com:8884/mqtt',
@@ -1832,6 +2192,8 @@
       }
       state.activeTopic = null;
       state.guestId = null;
+      state.opponentName = 'Opponent';
+      state.opponentElo = null;
       state.spectatorIds.clear();
       if (window.location.search.includes('room=')) {
         window.history.replaceState({}, document.title, window.location.pathname);
@@ -1976,6 +2338,8 @@
         ? (Math.random() < 0.5 ? 'w' : 'b')
         : state.botColorChoice;
       state.boardOrientation = state.myColor;
+      state.opponentName = `Bot (${state.botElo})`;
+      state.opponentElo = state.botElo;
       initMatchState();
       setupGameUI(`vs Bot (${state.botElo})`, `ELO ${state.botElo}`, 0);
       showView('viewGame');
@@ -2097,12 +2461,8 @@
     const ENGINE_PIECE_VAL = { p: 100, n: 320, b: 330, r: 500, q: 900, k: 20000 };
 
     function evaluateBoardPosition(engine, usePositionalTables) {
-      if (engine.in_checkmate()) {
-        return engine.turn() === 'w' ? -99999 : 99999;
-      }
-      if (engine.in_draw() || engine.in_stalemate() || engine.in_threefold_repetition() || engine.insufficient_material()) {
-        return 0;
-      }
+      if (engine.in_checkmate()) return engine.turn() === 'w' ? -99999 : 99999;
+      if (engine.in_draw() || engine.in_stalemate() || engine.in_threefold_repetition() || engine.insufficient_material()) return 0;
 
       const board = engine.board();
       let score = 0;
@@ -2114,9 +2474,7 @@
         for (let c = 0; c < 8; c++) {
           const sq = board[r][c];
           if (!sq) continue;
-          if (sq.type !== 'p' && sq.type !== 'k') {
-            nonPawnMaterial += ENGINE_PIECE_VAL[sq.type];
-          }
+          if (sq.type !== 'p' && sq.type !== 'k') nonPawnMaterial += ENGINE_PIECE_VAL[sq.type];
           if (sq.type === 'b') {
             if (sq.color === 'w') wBishops++;
             else bBishops++;
@@ -2130,7 +2488,6 @@
         for (let c = 0; c < 8; c++) {
           const sq = board[r][c];
           if (!sq) continue;
-
           let val = ENGINE_PIECE_VAL[sq.type];
           if (usePositionalTables) {
             const idx = sq.color === 'w' ? (r * 8 + c) : ((7 - r) * 8 + c);
@@ -2151,7 +2508,6 @@
         if (wBishops >= 2) score += 35;
         if (bBishops >= 2) score -= 35;
       }
-
       return score;
     }
 
@@ -2201,9 +2557,7 @@
     }
 
     function minimaxAlphaBeta(engine, depth, alpha, beta, maximizing, usePositional, qDepth, deadline) {
-      if (engine.game_over()) {
-        return evaluateBoardPosition(engine, usePositional);
-      }
+      if (engine.game_over()) return evaluateBoardPosition(engine, usePositional);
       if (depth <= 0 || performance.now() > deadline) {
         return qDepth > 0
           ? quiescenceSearch(engine, alpha, beta, maximizing, usePositional, qDepth, deadline)
@@ -2242,63 +2596,15 @@
       if (legal.length === 0) return null;
       if (legal.length === 1) return legal[0];
 
-      let depth = 1;
-      let qDepth = 0;
-      let usePositional = false;
-      let blunderRate = 0;
-      let noiseCp = 0;
-      let timeBudgetMs = 250;
+      let depth = 1, qDepth = 0, usePositional = false, blunderRate = 0, noiseCp = 0, timeBudgetMs = 250;
 
-      if (elo <= 250) {
-        depth = 1;
-        qDepth = 0;
-        usePositional = false;
-        blunderRate = 0.72;
-        noiseCp = 450;
-        timeBudgetMs = 80;
-      } else if (elo <= 550) {
-        depth = 1;
-        qDepth = 0;
-        usePositional = false;
-        blunderRate = 0.42;
-        noiseCp = 260;
-        timeBudgetMs = 100;
-      } else if (elo <= 900) {
-        depth = 1;
-        qDepth = 1;
-        usePositional = true;
-        blunderRate = 0.22;
-        noiseCp = 145;
-        timeBudgetMs = 140;
-      } else if (elo <= 1300) {
-        depth = 2;
-        qDepth = 2;
-        usePositional = true;
-        blunderRate = 0.08;
-        noiseCp = 75;
-        timeBudgetMs = 220;
-      } else if (elo <= 1700) {
-        depth = 2;
-        qDepth = 4;
-        usePositional = true;
-        blunderRate = 0.02;
-        noiseCp = 32;
-        timeBudgetMs = 340;
-      } else if (elo <= 2100) {
-        depth = 3;
-        qDepth = 5;
-        usePositional = true;
-        blunderRate = 0;
-        noiseCp = 12;
-        timeBudgetMs = 520;
-      } else {
-        depth = elo >= 2350 ? 4 : 3;
-        qDepth = 6;
-        usePositional = true;
-        blunderRate = 0;
-        noiseCp = 0;
-        timeBudgetMs = elo >= 2350 ? 850 : 650;
-      }
+      if (elo <= 250) { depth = 1; qDepth = 0; usePositional = false; blunderRate = 0.72; noiseCp = 450; timeBudgetMs = 80; }
+      else if (elo <= 550) { depth = 1; qDepth = 0; usePositional = false; blunderRate = 0.42; noiseCp = 260; timeBudgetMs = 100; }
+      else if (elo <= 900) { depth = 1; qDepth = 1; usePositional = true; blunderRate = 0.22; noiseCp = 145; timeBudgetMs = 140; }
+      else if (elo <= 1300) { depth = 2; qDepth = 2; usePositional = true; blunderRate = 0.08; noiseCp = 75; timeBudgetMs = 220; }
+      else if (elo <= 1700) { depth = 2; qDepth = 4; usePositional = true; blunderRate = 0.02; noiseCp = 32; timeBudgetMs = 340; }
+      else if (elo <= 2100) { depth = 3; qDepth = 5; usePositional = true; blunderRate = 0; noiseCp = 12; timeBudgetMs = 520; }
+      else { depth = elo >= 2350 ? 4 : 3; qDepth = 6; usePositional = true; blunderRate = 0; noiseCp = 0; timeBudgetMs = elo >= 2350 ? 850 : 650; }
 
       if (blunderRate > 0 && Math.random() < blunderRate) {
         return legal[Math.floor(Math.random() * legal.length)];
@@ -2311,29 +2617,15 @@
       const scoredMoves = [];
       for (const m of ordered) {
         engine.move(m);
-        const rawScore = minimaxAlphaBeta(
-          engine,
-          depth - 1,
-          -Infinity,
-          Infinity,
-          !isWhiteBot,
-          usePositional,
-          qDepth,
-          deadline
-        );
+        const rawScore = minimaxAlphaBeta(engine, depth - 1, -Infinity, Infinity, !isWhiteBot, usePositional, qDepth, deadline);
         engine.undo();
-
         const jitter = noiseCp > 0 ? (Math.random() * 2 - 1) * noiseCp : 0;
         const perspectiveScore = (isWhiteBot ? rawScore : -rawScore) + jitter;
         scoredMoves.push({ move: m, score: perspectiveScore, rawPerspective: isWhiteBot ? rawScore : -rawScore });
       }
 
       scoredMoves.sort((a, b) => b.score - a.score);
-
-      if (elo >= 700 && scoredMoves[0].rawPerspective >= 90000) {
-        return scoredMoves[0].move;
-      }
-
+      if (elo >= 700 && scoredMoves[0].rawPerspective >= 90000) return scoredMoves[0].move;
       return scoredMoves[0].move;
     }
 
@@ -2346,11 +2638,7 @@
         if (state.mode !== 'bot' || state.gameOver || chess.turn() === state.myColor) return;
         const chosen = selectBotMoveForElo(chess.fen(), state.botElo);
         if (chosen) {
-          executeMove({
-            from: chosen.from,
-            to: chosen.to,
-            promotion: chosen.promotion || 'q'
-          });
+          executeMove({ from: chosen.from, to: chosen.to, promotion: chosen.promotion || 'q' });
         }
       }, delay);
     }
@@ -2397,6 +2685,8 @@
       return {
         type: 'room_state',
         hostId: MY_CLIENT_ID,
+        hostName: getPlayerDisplayName(),
+        hostElo: state.currentUser ? state.userProfile.elo : null,
         guestId: state.guestId,
         guestColor: state.myColor === 'w' ? 'b' : 'w',
         timeLimit: state.timeLimit,
@@ -2419,11 +2709,9 @@
       state.guestId = null;
       state.spectatorIds.clear();
 
-      if (state.setupColorChoice === 'random') {
-        state.myColor = Math.random() < 0.5 ? 'w' : 'b';
-      } else {
-        state.myColor = state.setupColorChoice;
-      }
+      state.myColor = state.setupColorChoice === 'random'
+        ? (Math.random() < 0.5 ? 'w' : 'b')
+        : state.setupColorChoice;
       state.boardOrientation = state.myColor;
 
       document.getElementById('waitingTitle').textContent = 'Waiting for Opponent...';
@@ -2440,9 +2728,7 @@
 
       state.heartbeatTimer = setInterval(() => {
         if (state.mode === 'online_host') {
-          publishMessage(buildHostSyncPacket({
-            status: state.guestId ? 'playing' : 'waiting'
-          }), true);
+          publishMessage(buildHostSyncPacket({ status: state.guestId ? 'playing' : 'waiting' }), true);
         }
       }, 2500);
     }
@@ -2466,10 +2752,15 @@
       await ensureRelayConnected();
       subscribeTopic('ekkman/chessing/v3/room/' + code);
 
-      publishMessage({ type: 'join_request' }, false);
+      const joinPayload = {
+        type: 'join_request',
+        playerName: getPlayerDisplayName(),
+        playerElo: state.currentUser ? state.userProfile.elo : null
+      };
+      publishMessage(joinPayload, false);
       state.joinRetryTimer = setInterval(() => {
         if (state.mode === 'joining') {
-          publishMessage({ type: 'join_request' }, false);
+          publishMessage(joinPayload, false);
         } else {
           clearInterval(state.joinRetryTimer);
           state.joinRetryTimer = null;
@@ -2489,9 +2780,7 @@
     });
 
     document.getElementById('joinCodeInput').addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') {
-        joinRoomByCode(document.getElementById('joinCodeInput').value);
-      }
+      if (e.key === 'Enter') joinRoomByCode(document.getElementById('joinCodeInput').value);
     });
 
     document.getElementById('btnQueue').addEventListener('click', async () => {
@@ -2507,7 +2796,11 @@
 
       const seekPacket = () => {
         if (state.mode === 'queuing') {
-          publishMessage({ type: 'queue_seek' }, false);
+          publishMessage({
+            type: 'queue_seek',
+            playerName: getPlayerDisplayName(),
+            playerElo: state.currentUser ? state.userProfile.elo : null
+          }, false);
         }
       };
       seekPacket();
@@ -2533,6 +2826,8 @@
             state.myColor = Math.random() < 0.5 ? 'w' : 'b';
             state.boardOrientation = state.myColor;
             state.guestId = msg.sender;
+            state.opponentName = msg.playerName || 'Opponent';
+            state.opponentElo = typeof msg.playerElo === 'number' ? msg.playerElo : null;
             state.spectatorIds.clear();
 
             subscribeTopic('ekkman/chessing/v3/room/' + matchCode);
@@ -2559,6 +2854,8 @@
         if (msg.type === 'join_request') {
           if (!state.guestId) {
             state.guestId = msg.sender;
+            state.opponentName = msg.playerName || 'Opponent';
+            state.opponentElo = typeof msg.playerElo === 'number' ? msg.playerElo : null;
             initMatchState();
             setupGameUI('Private Match', state.roomCode, state.spectatorIds.size);
             showView('viewGame');
@@ -2576,7 +2873,9 @@
           const moveObj = chess.move(msg.move);
           if (moveObj) {
             cancelPendingMove();
+            state.viewPly = -1;
             state.lastMove = { from: moveObj.from, to: moveObj.to };
+            recordCurrentPlySnapshot(moveObj.san);
             animatePieceGlide(moveObj.from, moveObj.to, moveObj.color + moveObj.piece);
             playSfxForMove(moveObj);
             checkGameEndConditions();
@@ -2590,7 +2889,7 @@
           if (!state.gameOver) {
             const guestColor = state.myColor === 'w' ? 'b' : 'w';
             const winner = guestColor === 'w' ? 'Black' : 'White';
-            endGame(`${winner} Wins!`, 'Opponent resigned the match.');
+            endGame(`${winner} Wins!`, 'Opponent resigned the match.', 'win');
             publishMessage(buildHostSyncPacket({
               status: 'ended',
               overTitle: `${winner} Wins!`,
@@ -2600,7 +2899,7 @@
         } else if (msg.type === 'leave') {
           if (msg.sender === state.guestId && !state.gameOver) {
             const winner = state.myColor === 'w' ? 'White' : 'Black';
-            endGame(`${winner} Wins!`, 'Opponent left the match.');
+            endGame(`${winner} Wins!`, 'Opponent left the match.', 'win');
             publishMessage(buildHostSyncPacket({
               status: 'ended',
               overTitle: `${winner} Wins!`,
@@ -2623,13 +2922,20 @@
           }
           state.timeLimit = msg.timeLimit;
           chess.load(msg.fen);
+          rebuildSnapshotsFromHistory(msg.history || []);
           state.clocks = msg.clocks;
           state.lastMove = msg.lastMove;
           state.gameOver = !!msg.gameOver;
+          state.opponentName = msg.hostName || 'Opponent';
+          state.opponentElo = typeof msg.hostElo === 'number' ? msg.hostElo : null;
 
           if (!msg.guestId || msg.guestId === MY_CLIENT_ID) {
             if (!msg.guestId) {
-              publishMessage({ type: 'join_request' }, false);
+              publishMessage({
+                type: 'join_request',
+                playerName: getPlayerDisplayName(),
+                playerElo: state.currentUser ? state.userProfile.elo : null
+              }, false);
             }
             state.mode = 'online_guest';
             state.myColor = msg.guestColor;
@@ -2659,18 +2965,20 @@
         if (state.mode === 'online_guest' || state.mode === 'spectator') {
           const prevFen = chess.fen();
           chess.load(msg.fen);
-          if (prevFen !== msg.fen && msg.lastMove) {
-            const movedPiece = chess.get(msg.lastMove.to);
-            if (movedPiece) {
-              animatePieceGlide(msg.lastMove.from, msg.lastMove.to, movedPiece.color + movedPiece.type);
-              playSfxForMove({ captured: false, san: '' });
+          if (prevFen !== msg.fen) {
+            rebuildSnapshotsFromHistory(msg.history || []);
+            state.viewPly = -1;
+            if (msg.lastMove) {
+              const movedPiece = chess.get(msg.lastMove.to);
+              if (movedPiece) {
+                animatePieceGlide(msg.lastMove.from, msg.lastMove.to, movedPiece.color + movedPiece.type);
+                playSfxForMove({ captured: false, san: '' });
+              }
             }
+            cancelPendingMove();
           }
           state.clocks = msg.clocks;
           state.lastMove = msg.lastMove;
-          if (prevFen !== msg.fen) {
-            cancelPendingMove();
-          }
           updateSpectatorBadge(msg.spectatorCount);
           renderBoard();
           renderMaterialAdvantage();
@@ -2685,7 +2993,7 @@
     }
 
     // =========================================================================
-    // 9. CORE CHESS GAMEPLAY, SMOOTH PIECE ANIMATIONS & CLOCKS
+    // 9. CORE CHESS GAMEPLAY, INTERACTIVE MOVE HISTORY REPLAY & CLOCKS
     // =========================================================================
     function initMatchState() {
       chess.reset();
@@ -2693,8 +3001,13 @@
       state.legalMoves = [];
       state.lastMove = null;
       state.pendingMove = null;
-      const bar = document.getElementById('confirmMoveBar');
-      if (bar) bar.classList.add('hidden');
+      state.viewPly = -1;
+      state.matchRecorded = false;
+      state.moveSnapshots = [{ fen: chess.fen(), lastMove: null, san: null }];
+
+      document.getElementById('confirmMoveBar')?.classList.add('hidden');
+      document.getElementById('reviewModeBar')?.classList.add('hidden');
+      document.getElementById('gameOverEloDelta')?.classList.add('hidden');
       state.gameOver = false;
       state.clocks = { w: state.timeLimit, b: state.timeLimit };
       startClockTicker();
@@ -2702,6 +3015,80 @@
       renderMaterialAdvantage();
       renderMoveHistory();
       updateTurnIndicators();
+    }
+
+    function recordCurrentPlySnapshot(san) {
+      state.moveSnapshots.push({
+        fen: chess.fen(),
+        lastMove: state.lastMove ? { ...state.lastMove } : null,
+        san
+      });
+    }
+
+    function rebuildSnapshotsFromHistory(historyList) {
+      const temp = new Chess();
+      const snaps = [{ fen: temp.fen(), lastMove: null, san: null }];
+      for (const san of historyList) {
+        const mv = temp.move(san);
+        snaps.push({
+          fen: temp.fen(),
+          lastMove: mv ? { from: mv.from, to: mv.to } : null,
+          san
+        });
+      }
+      state.moveSnapshots = snaps;
+    }
+
+    function jumpToMoveHistory(plyIndex) {
+      // plyIndex: -1 or >= totalPlies returns to live board; 0 = initial; 1..N = specific ply
+      const totalPlies = state.moveSnapshots.length - 1;
+      if (plyIndex === -1 || plyIndex >= totalPlies) {
+        state.viewPly = -1;
+        document.getElementById('reviewModeBar')?.classList.add('hidden');
+      } else {
+        state.viewPly = Math.max(0, plyIndex);
+        cancelPendingMove();
+        state.selectedSquare = null;
+        state.legalMoves = [];
+
+        const bar = document.getElementById('reviewModeBar');
+        const label = document.getElementById('reviewModeLabel');
+        if (bar && label) {
+          if (state.viewPly === 0) {
+            label.textContent = 'Viewing starting position';
+          } else {
+            const moveNum = Math.ceil(state.viewPly / 2);
+            const side = state.viewPly % 2 === 1 ? '.' : '...';
+            const san = state.moveSnapshots[state.viewPly]?.san || '';
+            label.textContent = `Viewing ${moveNum}${side} ${san}`;
+          }
+          bar.classList.remove('hidden');
+        }
+      }
+
+      renderBoard();
+      renderMaterialAdvantage();
+      renderMoveHistory();
+    }
+
+    function stepMoveHistory(dir) {
+      const totalPlies = state.moveSnapshots.length - 1;
+      if (totalPlies <= 0) return;
+      const current = state.viewPly === -1 ? totalPlies : state.viewPly;
+
+      if (dir === 'start') jumpToMoveHistory(0);
+      else if (dir === 'prev') jumpToMoveHistory(Math.max(0, current - 1));
+      else if (dir === 'next') {
+        if (current + 1 >= totalPlies) jumpToMoveHistory(-1);
+        else jumpToMoveHistory(current + 1);
+      } else if (dir === 'live') jumpToMoveHistory(-1);
+    }
+
+    function getDisplayChessInstance() {
+      if (state.viewPly === -1 || !state.moveSnapshots[state.viewPly]) {
+        return chess;
+      }
+      return new Chess(state.moveSnapshots[state.viewPly].fen);
     }
 
     function setupGameUI(modeTitle, roomTag, specCount) {
@@ -2736,15 +3123,33 @@
       document.getElementById('spectatorCountNum').textContent = c;
     }
 
+    function setPlayerAvatarElement(el, isWhite, customPhotoUrl) {
+      if (customPhotoUrl) {
+        el.innerHTML = `<img src="${customPhotoUrl}" class="w-full h-full object-cover" alt="" />`;
+      } else {
+        el.innerHTML = isWhite
+          ? `<span class="w-3.5 h-3.5 rounded-full bg-white border border-neutral-400"></span>`
+          : `<span class="w-3.5 h-3.5 rounded-full bg-neutral-900 border border-neutral-400"></span>`;
+      }
+    }
+
     function updatePlayerLabels() {
       const bottomIsWhite = state.boardOrientation === 'w';
-      const whiteDot = `<span class="w-3.5 h-3.5 rounded-full bg-white border border-neutral-400"></span>`;
-      const blackDot = `<span class="w-3.5 h-3.5 rounded-full bg-neutral-900 border border-neutral-400"></span>`;
-      document.getElementById('bottomAvatar').innerHTML = bottomIsWhite ? whiteDot : blackDot;
-      document.getElementById('topAvatar').innerHTML = bottomIsWhite ? blackDot : whiteDot;
+      const bottomAvatar = document.getElementById('bottomAvatar');
+      const topAvatar = document.getElementById('topAvatar');
+      const bottomEloEl = document.getElementById('bottomEloBadge');
+      const topEloEl = document.getElementById('topEloBadge');
+
       const myName = getPlayerDisplayName();
+      const myPhoto = state.currentUser ? state.userProfile.photoURL : '';
+      const myEloText = state.currentUser ? `${state.userProfile.elo}` : '';
+
+      bottomEloEl.classList.add('hidden');
+      topEloEl.classList.add('hidden');
 
       if (state.mode === 'local') {
+        setPlayerAvatarElement(bottomAvatar, bottomIsWhite, '');
+        setPlayerAvatarElement(topAvatar, !bottomIsWhite, '');
         document.getElementById('bottomName').textContent = bottomIsWhite ? 'Player 1 (White)' : 'Player 2 (Black)';
         document.getElementById('topName').textContent = bottomIsWhite ? 'Player 2 (Black)' : 'Player 1 (White)';
         document.getElementById('bottomRoleLabel').textContent = bottomIsWhite ? 'White Pieces' : 'Black Pieces';
@@ -2752,19 +3157,43 @@
       } else if (state.mode === 'bot') {
         const iAmBottom = state.myColor === state.boardOrientation;
         const botName = `Bot (${state.botElo} ELO)`;
+        setPlayerAvatarElement(bottomAvatar, bottomIsWhite, iAmBottom ? myPhoto : '');
+        setPlayerAvatarElement(topAvatar, !bottomIsWhite, iAmBottom ? '' : myPhoto);
         document.getElementById('bottomName').textContent = iAmBottom ? myName : botName;
         document.getElementById('topName').textContent = iAmBottom ? botName : myName;
+        if (myEloText) {
+          const targetEl = iAmBottom ? bottomEloEl : topEloEl;
+          targetEl.textContent = `${myEloText} ELO`;
+          targetEl.classList.remove('hidden');
+        }
         document.getElementById('bottomRoleLabel').textContent = bottomIsWhite ? 'White' : 'Black';
         document.getElementById('topRoleLabel').textContent = bottomIsWhite ? 'Black' : 'White';
       } else if (state.mode === 'spectator') {
+        setPlayerAvatarElement(bottomAvatar, bottomIsWhite, '');
+        setPlayerAvatarElement(topAvatar, !bottomIsWhite, '');
         document.getElementById('bottomName').textContent = bottomIsWhite ? 'White Player' : 'Black Player';
         document.getElementById('topName').textContent = bottomIsWhite ? 'Black Player' : 'White Player';
         document.getElementById('bottomRoleLabel').textContent = 'Spectating';
         document.getElementById('topRoleLabel').textContent = 'Spectating';
       } else {
         const iAmBottom = state.myColor === state.boardOrientation;
-        document.getElementById('bottomName').textContent = iAmBottom ? myName : 'Opponent';
-        document.getElementById('topName').textContent = iAmBottom ? 'Opponent' : myName;
+        const oppName = state.opponentName || 'Opponent';
+        setPlayerAvatarElement(bottomAvatar, bottomIsWhite, iAmBottom ? myPhoto : '');
+        setPlayerAvatarElement(topAvatar, !bottomIsWhite, iAmBottom ? '' : myPhoto);
+        document.getElementById('bottomName').textContent = iAmBottom ? myName : oppName;
+        document.getElementById('topName').textContent = iAmBottom ? oppName : myName;
+
+        if (myEloText) {
+          const meEloEl = iAmBottom ? bottomEloEl : topEloEl;
+          meEloEl.textContent = `${myEloText} ELO`;
+          meEloEl.classList.remove('hidden');
+        }
+        if (typeof state.opponentElo === 'number') {
+          const oppEloEl = iAmBottom ? topEloEl : bottomEloEl;
+          oppEloEl.textContent = `${state.opponentElo} ELO`;
+          oppEloEl.classList.remove('hidden');
+        }
+
         document.getElementById('bottomRoleLabel').textContent = bottomIsWhite ? 'White' : 'Black';
         document.getElementById('topRoleLabel').textContent = bottomIsWhite ? 'Black' : 'White';
       }
@@ -2790,7 +3219,8 @@
         b: { p: '♟', n: '♞', b: '♝', r: '♜', q: '♛' }
       };
 
-      const board = chess.board();
+      const displayChess = getDisplayChessInstance();
+      const board = displayChess.board();
       const alive = {
         w: { p: 0, n: 0, b: 0, r: 0, q: 0 },
         b: { p: 0, n: 0, b: 0, r: 0, q: 0 }
@@ -2815,26 +3245,16 @@
         blackScore += alive.b[type] * pieceValues[type];
 
         const missingBlack = Math.max(0, startingCounts[type] - alive.b[type]);
-        for (let i = 0; i < missingBlack; i++) {
-          capturedByWhite.push(pieceGlyphs.b[type]);
-        }
+        for (let i = 0; i < missingBlack; i++) capturedByWhite.push(pieceGlyphs.b[type]);
 
         const missingWhite = Math.max(0, startingCounts[type] - alive.w[type]);
-        for (let i = 0; i < missingWhite; i++) {
-          capturedByBlack.push(pieceGlyphs.w[type]);
-        }
+        for (let i = 0; i < missingWhite; i++) capturedByBlack.push(pieceGlyphs.w[type]);
       });
 
       const diff = whiteScore - blackScore;
       return {
-        w: {
-          captured: capturedByWhite.join(''),
-          advantage: diff > 0 ? `+${diff}` : ''
-        },
-        b: {
-          captured: capturedByBlack.join(''),
-          advantage: diff < 0 ? `+${Math.abs(diff)}` : ''
-        }
+        w: { captured: capturedByWhite.join(''), advantage: diff > 0 ? `+${diff}` : '' },
+        b: { captured: capturedByBlack.join(''), advantage: diff < 0 ? `+${Math.abs(diff)}` : '' }
       };
     }
 
@@ -2905,13 +3325,9 @@
     }
 
     function playSfxForMove(moveObj) {
-      if (chess.in_check()) {
-        audioEngine.playMoveSfx('check');
-      } else if (moveObj && moveObj.captured) {
-        audioEngine.playMoveSfx('capture');
-      } else {
-        audioEngine.playMoveSfx('move');
-      }
+      if (chess.in_check()) audioEngine.playMoveSfx('check');
+      else if (moveObj && moveObj.captured) audioEngine.playMoveSfx('capture');
+      else audioEngine.playMoveSfx('move');
     }
 
     function renderBoard() {
@@ -2924,8 +3340,14 @@
       const displayRanks = state.boardOrientation === 'w' ? ranks : [...ranks].reverse();
       const displayFiles = state.boardOrientation === 'w' ? files : [...files].reverse();
 
-      const inCheck = chess.in_check();
-      const turnColor = chess.turn();
+      const isReviewing = state.viewPly !== -1;
+      const displayChess = getDisplayChessInstance();
+      const activeLastMove = isReviewing
+        ? (state.moveSnapshots[state.viewPly]?.lastMove || null)
+        : state.lastMove;
+
+      const inCheck = displayChess.in_check();
+      const turnColor = displayChess.turn();
 
       displayRanks.forEach((rank, rIdx) => {
         displayFiles.forEach((file, fIdx) => {
@@ -2938,28 +3360,25 @@
           sqEl.className = `square ${isLight ? 'light' : 'dark'}`;
           sqEl.dataset.square = sqName;
 
-          if (state.selectedSquare === sqName) {
+          if (!isReviewing && state.selectedSquare === sqName) {
             sqEl.classList.add('selected');
           }
-          if (state.lastMove && (state.lastMove.from === sqName || state.lastMove.to === sqName)) {
+          if (activeLastMove && (activeLastMove.from === sqName || activeLastMove.to === sqName)) {
             sqEl.classList.add('last-move');
           }
-          if (state.pendingMove) {
+          if (!isReviewing && state.pendingMove) {
             if (state.pendingMove.from === sqName) sqEl.classList.add('pending-from');
             if (state.pendingMove.to === sqName) sqEl.classList.add('pending-to');
           }
 
-          let piece = chess.get(sqName);
-          if (state.pendingMove) {
+          let piece = displayChess.get(sqName);
+          if (!isReviewing && state.pendingMove) {
             if (sqName === state.pendingMove.from) {
               piece = null;
             } else if (sqName === state.pendingMove.to) {
               const movingPiece = chess.get(state.pendingMove.from);
               if (movingPiece) {
-                piece = {
-                  color: movingPiece.color,
-                  type: state.pendingMove.promotion || movingPiece.type
-                };
+                piece = { color: movingPiece.color, type: state.pendingMove.promotion || movingPiece.type };
               }
             }
           }
@@ -2971,11 +3390,13 @@
             sqEl.innerHTML += PIECE_SVGS[piece.color + piece.type];
           }
 
-          const targetMove = state.legalMoves.find(m => m.to === sqName);
-          if (targetMove) {
-            const indicator = document.createElement('div');
-            indicator.className = piece ? 'legal-capture-ring' : 'legal-dot';
-            sqEl.appendChild(indicator);
+          if (!isReviewing) {
+            const targetMove = state.legalMoves.find(m => m.to === sqName);
+            if (targetMove) {
+              const indicator = document.createElement('div');
+              indicator.className = piece ? 'legal-capture-ring' : 'legal-dot';
+              sqEl.appendChild(indicator);
+            }
           }
 
           if (fIdx === 0) {
@@ -2998,6 +3419,12 @@
     }
 
     function handleSquareClick(sqName) {
+      // If user was reviewing a past move, clicking the board returns to live board
+      if (state.viewPly !== -1) {
+        jumpToMoveHistory(-1);
+        return;
+      }
+
       if (state.gameOver || state.mode === 'spectator') return;
 
       const turn = chess.turn();
@@ -3054,11 +3481,8 @@
         btn.innerHTML = PIECE_SVGS[color + pType];
         btn.onclick = () => {
           modal.classList.add('hidden');
-          if (state.confirmMoveEnabled) {
-            setPendingMove({ from, to, promotion: pType });
-          } else {
-            executeMove({ from, to, promotion: pType });
-          }
+          if (state.confirmMoveEnabled) setPendingMove({ from, to, promotion: pType });
+          else executeMove({ from, to, promotion: pType });
         };
         container.appendChild(btn);
       });
@@ -3070,9 +3494,12 @@
       const moveObj = chess.move(moveInput);
       if (!moveObj) return;
 
+      state.viewPly = -1;
+      document.getElementById('reviewModeBar')?.classList.add('hidden');
       state.selectedSquare = null;
       state.legalMoves = [];
       state.lastMove = { from: moveObj.from, to: moveObj.to };
+      recordCurrentPlySnapshot(moveObj.san);
 
       animatePieceGlide(moveObj.from, moveObj.to, moveObj.color + moveObj.piece);
       playSfxForMove(moveObj);
@@ -3100,27 +3527,34 @@
     function checkGameEndConditions() {
       let overTitle = null;
       let overDesc = null;
+      let outcomeForMe = null;
 
       if (chess.in_checkmate()) {
-        const winner = chess.turn() === 'w' ? 'Black' : 'White';
+        const winnerColor = chess.turn() === 'w' ? 'b' : 'w';
+        const winnerName = winnerColor === 'w' ? 'White' : 'Black';
         overTitle = 'Checkmate!';
-        overDesc = `${winner} wins the game.`;
+        overDesc = `${winnerName} wins the game.`;
+        outcomeForMe = winnerColor === state.myColor ? 'win' : 'loss';
       } else if (chess.in_stalemate()) {
         overTitle = 'Draw — Stalemate';
         overDesc = 'No legal moves remaining.';
+        outcomeForMe = 'draw';
       } else if (chess.in_threefold_repetition()) {
         overTitle = 'Draw — Repetition';
         overDesc = 'Threefold repetition reached.';
+        outcomeForMe = 'draw';
       } else if (chess.insufficient_material()) {
         overTitle = 'Draw — Insufficient Material';
         overDesc = 'Neither player can checkmate.';
+        outcomeForMe = 'draw';
       } else if (chess.in_draw()) {
         overTitle = 'Draw';
         overDesc = 'The game ended in a draw.';
+        outcomeForMe = 'draw';
       }
 
       if (overTitle) {
-        endGame(overTitle, overDesc);
+        endGame(overTitle, overDesc, outcomeForMe);
         if (state.mode === 'online_host') {
           publishMessage(buildHostSyncPacket({ status: 'ended', overTitle, overDesc }), true);
         }
@@ -3132,25 +3566,42 @@
       if (state.mode === 'online_guest') {
         publishMessage({ type: 'resign' }, false);
         const winner = state.myColor === 'w' ? 'Black' : 'White';
-        endGame(`${winner} Wins!`, 'You resigned the match.');
+        endGame(`${winner} Wins!`, 'You resigned the match.', 'loss');
         return;
       }
       const loserColor = state.mode === 'local' ? chess.turn() : state.myColor;
       const winner = loserColor === 'w' ? 'Black' : 'White';
       const title = `${winner} Wins!`;
       const desc = `${loserColor === 'w' ? 'White' : 'Black'} resigned.`;
-      endGame(title, desc);
+      endGame(title, desc, 'loss');
       if (state.mode === 'online_host') {
         publishMessage(buildHostSyncPacket({ status: 'ended', overTitle: title, overDesc: desc }), true);
       }
     }
 
-    function endGame(title, desc) {
+    function endGame(title, desc, explicitOutcome = null) {
       state.gameOver = true;
       if (state.clockInterval) {
         clearInterval(state.clockInterval);
         state.clockInterval = null;
       }
+
+      // Infer win/loss/draw if triggered remotely
+      let outcome = explicitOutcome;
+      if (!outcome) {
+        const lower = title.toLowerCase();
+        if (lower.includes('draw')) outcome = 'draw';
+        else if (lower.includes('white wins')) outcome = state.myColor === 'w' ? 'win' : 'loss';
+        else if (lower.includes('black wins')) outcome = state.myColor === 'b' ? 'win' : 'loss';
+      }
+
+      if (outcome && state.currentUser && (state.mode === 'bot' || state.mode === 'online_host' || state.mode === 'online_guest')) {
+        const oppLabel = state.mode === 'bot' ? `Bot (${state.botElo} ELO)` : (state.opponentName || 'Online Opponent');
+        const oppElo = state.mode === 'bot' ? state.botElo : (typeof state.opponentElo === 'number' ? state.opponentElo : 800);
+        const modeLabel = state.mode === 'bot' ? 'Bot Match' : 'Online Match';
+        recordCompletedMatch(outcome, oppLabel, oppElo, modeLabel);
+      }
+
       document.getElementById('gameStatusAlert').textContent = `${title} — ${desc}`;
       document.getElementById('gameOverTitle').textContent = title;
       document.getElementById('gameOverDesc').textContent = desc;
@@ -3197,22 +3648,44 @@
         return;
       }
 
+      const activePly = state.viewPly === -1 ? moves.length : state.viewPly;
       let html = '';
       for (let i = 0; i < moves.length; i += 2) {
         const moveNum = Math.floor(i / 2) + 1;
+        const wPly = i + 1;
+        const bPly = i + 2;
         const wMove = moves[i] || '';
         const bMove = moves[i + 1] || '';
+
+        const wActive = activePly === wPly ? 'active-ply' : '';
+        const bActive = bMove && activePly === bPly ? 'active-ply' : '';
+
         html += `
-          <div class="grid grid-cols-12 px-2 py-1 rounded hover:bg-white/5">
+          <div class="grid grid-cols-12 items-center px-1.5 py-0.5 rounded">
             <span class="col-span-3 opacity-50">${moveNum}.</span>
-            <span class="col-span-4 font-semibold">${wMove}</span>
-            <span class="col-span-5 font-semibold">${bMove}</span>
+            <span class="col-span-4"><span onclick="jumpToMoveHistory(${wPly})" class="move-cell inline-block font-semibold ${wActive}">${wMove}</span></span>
+            <span class="col-span-5">${bMove ? `<span onclick="jumpToMoveHistory(${bPly})" class="move-cell inline-block font-semibold ${bActive}">${bMove}</span>` : ''}</span>
           </div>
         `;
       }
       box.innerHTML = html;
-      box.scrollTop = box.scrollHeight;
+      if (state.viewPly === -1) {
+        box.scrollTop = box.scrollHeight;
+      }
     }
+
+    // Keyboard Left/Right Arrow support for scrubbing Move History
+    window.addEventListener('keydown', (e) => {
+      if (document.getElementById('viewGame').classList.contains('hidden')) return;
+      if (['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName)) return;
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault();
+        stepMoveHistory('prev');
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault();
+        stepMoveHistory('next');
+      }
+    });
 
     // =========================================================================
     // 10. CHESS CLOCKS (WHITE TICKS IMMEDIATELY ON FIRST MOVE)
@@ -3244,10 +3717,11 @@
         updateClockDisplays();
 
         if (state.clocks[activeColor] === 0 && state.mode !== 'online_guest' && state.mode !== 'spectator') {
-          const winner = activeColor === 'w' ? 'Black' : 'White';
+          const winnerColor = activeColor === 'w' ? 'b' : 'w';
+          const winner = winnerColor === 'w' ? 'White' : 'Black';
           const title = 'Time Out!';
           const desc = `${winner} wins on time.`;
-          endGame(title, desc);
+          endGame(title, desc, winnerColor === state.myColor ? 'win' : 'loss');
           if (state.mode === 'online_host') {
             publishMessage(buildHostSyncPacket({ status: 'ended', overTitle: title, overDesc: desc }), true);
           }
@@ -3272,9 +3746,3 @@
   </script>
 </body>
 </html>
-```
-
-I fixed the issues in **Chessing** (`index.html`):
-- **Restored Header Navigation:** Fixed the missing `<header>` opening tag and brand emblem so the top bar renders properly across desktop and mobile.
-- **Fixed Move Confirmation Helpers:** Added the missing `setPendingMove()` and `cancelPendingMove()` functions so clicking squares, confirming moves, and executing moves run without reference errors.
-- **Verified All New Features:** Confirmed the **100–2500 ELO Bot**, **Pass & Play Auto-Rotate toggle** in Settings, **White's first-move clock countdown**, and optional **Google / Email Sign-In** are all wired up cleanly.
